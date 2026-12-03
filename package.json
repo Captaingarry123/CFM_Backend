@@ -1,0 +1,46 @@
+{
+  "name": "captain-cary-server",
+  "version": "1.0.0",
+  "description": "Backend API for CFM Group Crew Management",
+  "main": "index.js",
+  "scripts": {
+    "free-port": "node scripts/free-port.js",
+    "start": "node scripts/free-port.js && node index.js",
+    "dev": "node scripts/free-port.js && nodemon index.js",
+    "seed:live": "node scripts/seed-live-fleet-data.js",
+    "seed:repair-ids": "node scripts/seed-live-fleet-data.js --repair-only"
+  },
+  "overrides": {
+    "fast-xml-parser": "5.5.8"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.958.0",
+    "axios": "^1.12.2",
+    "bcryptjs": "^2.4.3",
+    "cloudinary": "^2.9.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
+    "express-rate-limit": "^7.1.5",
+    "express-validator": "^7.0.1",
+    "fast-xml-parser": "5.5.8",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.0.3",
+    "multer": "^2.1.1",
+    "node-cron": "^4.2.1",
+    "nodemailer": "^8.0.5",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "^2.4.5",
+    "pdf-poppler": "^0.2.1",
+    "pdf2pic": "^3.2.0",
+    "qrcode-terminal": "^0.12.0",
+    "razorpay": "^2.9.6",
+    "socket.io": "^4.8.3",
+    "whatsapp-web.js": "^1.34.1",
+    "xlsx-prototype-pollution-fixed": "^0.19.3"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
+  }
+}
