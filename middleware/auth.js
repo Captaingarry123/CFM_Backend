@@ -166,8 +166,16 @@ const auth = async (req, res, next) => {
   }
 };
 
+// SECURITY (C2): super admin is decided only by an Admin record's role.
+// It used to also match the email 'superadmin@gmail.com', and staff emails are
+// chosen by tenants, so any tenant could create a staff user with that email and
+// pass every super-admin check. Never decide privileges from an email string.
 const isSuperAdmin = (req) => {
-  return req.user && (req.user.role === 'super_admin' || req.user.role === 'Super Admin' || req.user.email === 'superadmin@gmail.com');
+  return Boolean(
+    req.user &&
+    req.userType === 'admin' &&
+    (req.user.role === 'super_admin' || req.user.role === 'Super Admin')
+  );
 };
 
 const superAdminAuth = (req, res, next) => {

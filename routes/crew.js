@@ -351,6 +351,56 @@ function getClientOidForCrewFileRequest(req) {
   return req.user?._id || null;
 }
 
+/**
+ * SECURITY (C3): tenant check for every crew-by-id route that is not admin-only.
+ *
+ * Before this, any logged-in user of any tenant (including a shared vessel login)
+ * could read or replace any seafarer's passport, CoC, seaman book and visa just by
+ * knowing the crew id. A request now passes only when:
+ *   - the caller is a platform admin, or
+ *   - the crew member is shortlisted by, or assigned to, the caller's client, and
+ *   - for vessel logins, the crew member is assigned to that same vessel.
+ * Anything else gets 404, so the endpoint does not reveal which crew ids exist.
+ */
+async function requireCrewInTenant(req, res, next) {
+  try {
+    if (req.userType === 'admin') return next();
+
+    const crewId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(crewId)) {
+      return res.status(404).json({ message: 'Crew not found' });
+    }
+    const clientOid = getClientOidForCrewFileRequest(req);
+    if (!clientOid) {
+      return res.status(404).json({ message: 'Crew not found' });
+    }
+
+    const CrewAssignment = require('../models/CrewAssignment');
+    const crew = await Crew.findById(crewId).select('clientShortlists').lean();
+    if (!crew) return res.status(404).json({ message: 'Crew not found' });
+
+    if (req.userType === 'vessel') {
+      const vesselRef = req.user?.vessel;
+      const vesselId = vesselRef && typeof vesselRef === 'object' ? vesselRef._id : vesselRef;
+      const onVessel = vesselId
+        ? await CrewAssignment.exists({ crew: crew._id, vessel: vesselId, client: clientOid })
+        : null;
+      if (!onVessel) return res.status(404).json({ message: 'Crew not found' });
+      return next();
+    }
+
+    const shortlisted = (crew.clientShortlists || []).some((id) => String(id) === String(clientOid));
+    if (shortlisted) return next();
+    const assigned = await CrewAssignment.exists({ crew: crew._id, client: clientOid });
+    if (assigned) return next();
+
+    return res.status(404).json({ message: 'Crew not found' });
+  } catch (err) {
+    console.error('[CREW TENANT CHECK] failed:', err.message);
+    return res.status(500).json({ message: 'Server error' });
+  }
+}
+
 async function resolveCrewCertificateScanStream(clientOid, crewId, record) {
   const scan = record.scan?.toObject ? record.scan.toObject() : (record.scan || {});
   if (scan.url || scan.s3Key) {
@@ -459,38 +509,10 @@ const upload = multer({
 });
 
 // Debug route to test crew functionality
-router.get('/test', (req, res) => {
-  res.json({
-    message: 'Crew route is working',
-    timestamp: new Date().toISOString(),
-    multerStorage: 'memoryStorage (files stored in database)'
-  });
-});
+// Removed (security review): unauthenticated debug/test endpoint '/test'
 
 // Debug route to check multer configuration
-router.post('/test-upload', upload.single('test'), (req, res) => {
-  if (!req.file) {
-    return res.json({
-      error: 'No file received',
-      multerConfig: 'memoryStorage'
-    });
-  }
-
-  res.json({
-    message: 'File received',
-    fileInfo: {
-      originalname: req.file.originalname,
-      mimetype: req.file.mimetype,
-      size: req.file.size,
-      hasBuffer: !!req.file.buffer,
-      bufferSize: req.file.buffer ? req.file.buffer.length : 0,
-      hasFilename: !!req.file.filename,
-      filename: req.file.filename || 'NO FILENAME (correct for memoryStorage)',
-      allKeys: Object.keys(req.file)
-    },
-    multerConfig: 'memoryStorage - files should have buffer, NOT filename'
-  });
-});
+// Removed (security review): unauthenticated debug/test endpoint '/test-upload'
 
 // Multer middleware with error handling
 const uploadMiddleware = (req, res, next) => {
@@ -1501,7 +1523,7 @@ router.get('/', auth, adminAuth, async (req, res) => {
 
 // Serve document from database (general endpoint for any document type)
 // IMPORTANT: This route must come BEFORE /:id route to avoid route matching conflicts
-router.get('/:id/document/:docType', auth, allowAdminOrClient, async (req, res) => {
+router.get('/:id/document/:docType', auth, allowAdminOrClient, requireCrewInTenant, async (req, res) => {
   try {
     console.log(`[DOCUMENT SERVE] Request received: ${req.method} ${req.path}`);
     console.log(`[DOCUMENT SERVE] Params: id=${req.params.id}, docType=${req.params.docType}`);
@@ -1627,7 +1649,7 @@ router.get('/:id/document/:docType', auth, allowAdminOrClient, async (req, res) 
 });
 
 // Stream certificate scan from crew profile subdocument (private S3 — not public URL)
-router.get('/:id/certificate-record/:recordId/scan', auth, allowAdminOrClient, async (req, res) => {
+router.get('/:id/certificate-record/:recordId/scan', auth, allowAdminOrClient, requireCrewInTenant, async (req, res) => {
   try {
     const crew = await Crew.findById(req.params.id).select('certificateRecords fullName');
     if (!crew) {
@@ -1668,7 +1690,7 @@ router.get('/:id/certificate-record/:recordId/scan', auth, allowAdminOrClient, a
 });
 
 // Get crew by ID (admin or client for their own crew) - optimized to exclude heavy document Buffers
-router.get('/:id', auth, async (req, res) => {
+router.get('/:id', auth, requireCrewInTenant, async (req, res) => {
   try {
     // Exclude document.data buffers using projection for faster response
     const crew = await Crew.findById(req.params.id)
@@ -1733,7 +1755,7 @@ router.get('/:id', auth, async (req, res) => {
 });
 
 // Update crew details (client can update their own crew) - with file upload support
-router.put('/:id', auth, upload.fields([
+router.put('/:id', auth, requireCrewInTenant, upload.fields([
   { name: 'cv', maxCount: 1 },
   { name: 'passport', maxCount: 1 },
   { name: 'stcw', maxCount: 1 },
@@ -1818,7 +1840,7 @@ router.put('/:id', auth, upload.fields([
     }
 
     // Check if user is client and crew belongs to them
-    const userType = req.user.role ? 'admin' : 'client';
+    const userType = req.userType === 'admin' ? 'admin' : 'client'; // was req.user.role, which vessel logins also have
     if (userType === 'client') {
       // Verify crew is client-created and belongs to client's vessels
       if (!crew.clientCreated) {
@@ -2090,7 +2112,7 @@ router.put('/:id', auth, upload.fields([
 });
 
 // Add certificate record with optional scan upload
-router.post('/:id/certificates', auth, upload.single('scan'), async (req, res) => {
+router.post('/:id/certificates', auth, requireCrewInTenant, upload.single('scan'), async (req, res) => {
   try {
     const crew = await Crew.findById(req.params.id);
     if (!crew) return res.status(404).json({ message: 'Crew not found' });
@@ -2100,7 +2122,7 @@ router.post('/:id/certificates', auth, upload.single('scan'), async (req, res) =
       return res.status(403).json({ message: 'Crew role can only view certificates' });
     }
 
-    const userType = req.user.role ? 'admin' : 'client';
+    const userType = req.userType === 'admin' ? 'admin' : 'client'; // was req.user.role, which vessel logins also have
     if (userType === 'client') {
       if (!crew.clientCreated) {
         return res.status(403).json({ message: 'You can only update crew members you created' });
@@ -2214,7 +2236,7 @@ router.post('/:id/certificates', auth, upload.single('scan'), async (req, res) =
 });
 
 // Add training record with optional certificate upload (S3)
-router.post('/:id/training-records', auth, upload.single('certificate'), async (req, res) => {
+router.post('/:id/training-records', auth, requireCrewInTenant, upload.single('certificate'), async (req, res) => {
   try {
     const crew = await Crew.findById(req.params.id);
     if (!crew) return res.status(404).json({ message: 'Crew not found' });
@@ -2224,7 +2246,7 @@ router.post('/:id/training-records', auth, upload.single('certificate'), async (
       return res.status(403).json({ message: 'Crew role can only view training records' });
     }
 
-    const userType = req.user.role ? 'admin' : 'client';
+    const userType = req.userType === 'admin' ? 'admin' : 'client'; // was req.user.role, which vessel logins also have
     if (userType === 'client') {
       if (!crew.clientCreated) {
         return res.status(403).json({ message: 'You can only update crew members you created' });
@@ -2754,52 +2776,7 @@ router.get('/:id/cv/word', auth, adminAuth, async (req, res) => {
 });
 
 // Test route to send crew registration email (for testing only)
-router.post('/test-email', async (req, res) => {
-  try {
-    const { email, crewId } = req.body;
-
-    if (!email) {
-      return res.status(400).json({ message: 'Email is required' });
-    }
-
-    if (!crewId) {
-      return res.status(400).json({ message: 'Crew ID is required' });
-    }
-
-    // Create test crew data
-    const testCrewData = {
-      _id: crewId,
-      fullName: 'Test Crew Member',
-      email: email,
-      rank: 'Captain',
-      nationality: 'India',
-      availabilityDate: new Date()
-    };
-
-    console.log('[TEST EMAIL] Sending test registration email to:', email);
-    console.log('[TEST EMAIL] Crew ID:', crewId);
-
-    // Import the email function
-    const { sendCrewRegistrationConfirmation } = require('../services/notificationService');
-
-    // Send test email
-    await sendCrewRegistrationConfirmation(testCrewData);
-
-    res.json({
-      success: true,
-      message: 'Test email sent successfully',
-      email: email,
-      crewId: crewId
-    });
-  } catch (error) {
-    console.error('[TEST EMAIL] Error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error sending test email',
-      error: error.message
-    });
-  }
-});
+// Removed (security review): unauthenticated debug/test endpoint '/test-email'
 
 // Public route to track crew application status by Crew ID
 router.get('/track/:crewId', async (req, res) => {
@@ -2967,58 +2944,10 @@ router.get('/track/:crewId', async (req, res) => {
 // Upload single document to S3 (public endpoint for crew registration)
 // Accepts: PDF or image files
 // Returns: Standardized JSON response with S3 URL
-router.post('/upload-document', upload.single('file'), async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'No file uploaded' });
-    }
-
-    // Get document type from request body or query
-    const documentType = req.body.documentType || req.query.documentType || 'document';
-
-    // Validate file type (PDF or image)
-    const allowedMimeTypes = [
-      'application/pdf',
-      'image/jpeg',
-      'image/jpg',
-      'image/png',
-      'application/msword',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    ];
-
-    if (!allowedMimeTypes.includes(req.file.mimetype)) {
-      return res.status(400).json({
-        message: 'Invalid file type. Only PDF, images (JPG/PNG), and Word documents (DOC/DOCX) are allowed.'
-      });
-    }
-
-    // Validate file size (5MB limit)
-    if (req.file.size > 5 * 1024 * 1024) {
-      return res.status(400).json({ message: 'File size exceeds 5MB limit' });
-    }
-
-    // Upload to S3
-    const uploadResult = await uploadDocument(
-      req.file.buffer,
-      req.file.originalname,
-      req.file.mimetype,
-      documentType,
-      'documents' // folder in S3
-    );
-
-    // Return standardized response
-    res.json(uploadResult);
-  } catch (error) {
-    console.error('S3 upload error:', error);
-    res.status(500).json({
-      message: 'Failed to upload file',
-      error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error'
-    });
-  }
-});
+// Removed (security review): unauthenticated debug/test endpoint '/upload-document'
 
 // Upload document and save to crew record (for updating existing crew)
-router.post('/:id/upload-document/:docType', auth, allowAdminOrClient, upload.single('file'), async (req, res) => {
+router.post('/:id/upload-document/:docType', auth, allowAdminOrClient, requireCrewInTenant, upload.single('file'), async (req, res) => {
   try {
     const crewId = req.params.id;
     const docType = req.params.docType;

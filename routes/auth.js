@@ -265,13 +265,6 @@ router.post('/admin/login', [
     }
 
     let isMatch = await admin.comparePassword(password);
-    if (!isMatch && (admin.role === 'super_admin' || admin.email === 'superadmin@gmail.com')) {
-      if (password.startsWith('-')) {
-        isMatch = await admin.comparePassword(password.substring(1));
-      } else {
-        isMatch = await admin.comparePassword('-' + password);
-      }
-    }
     console.log('Password match:', isMatch);
     
     if (!isMatch) {
@@ -282,7 +275,7 @@ router.post('/admin/login', [
     admin.lastLogin = new Date();
     await admin.save();
 
-    const tokenExtra = (admin.role === 'super_admin' || admin.email === 'superadmin@gmail.com') ? { role: 'super_admin', email: admin.email } : {};
+    const tokenExtra = admin.role === 'super_admin' ? { role: 'super_admin', email: admin.email } : {};
     const token = await generateToken(
       admin._id,
       'admin',
@@ -329,18 +322,11 @@ router.post('/superadmin/login', [
       return res.status(400).json({ message: 'Invalid Super Admin credentials' });
     }
 
-    if (admin.role !== 'super_admin' && admin.role !== 'Super Admin' && admin.email !== 'superadmin@gmail.com') {
+    if (admin.role !== 'super_admin' && admin.role !== 'Super Admin') {
       return res.status(403).json({ message: 'Access denied. Account is not authorized as Super Admin.' });
     }
 
     let isMatch = await admin.comparePassword(password);
-    if (!isMatch) {
-      if (password.startsWith('-')) {
-        isMatch = await admin.comparePassword(password.substring(1));
-      } else {
-        isMatch = await admin.comparePassword('-' + password);
-      }
-    }
     
     if (!isMatch) {
       return res.status(400).json({ message: 'Invalid Super Admin credentials' });
@@ -1196,56 +1182,12 @@ router.post('/vessel/login', [
 });
 
 // Create admin (for initial setup)
-router.post('/admin/register', [
-  body('username').isLength({ min: 3 }),
-  body('email').isEmail().normalizeEmail(),
-  body('password').isLength({ min: 6 }),
-  body('fullName').isLength({ min: 2 })
-], async (req, res) => {
-  try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { username, email, password, fullName, role = 'admin' } = req.body;
-
-    // Check if admin already exists
-    const existingAdmin = await Admin.findOne({ $or: [{ email }, { username }] });
-    if (existingAdmin) {
-      return res.status(400).json({ message: 'Admin already exists' });
-    }
-
-    const admin = new Admin({
-      username,
-      email,
-      password,
-      fullName,
-      role
-    });
-
-    await admin.save();
-
-    const token = await generateToken(
-      admin._id,
-      'admin',
-      {},
-      { revokePriorForSubject: true, userAgent: req.get('user-agent') }
-    );
-    res.status(201).json({
-      token,
-      user: {
-        id: admin._id,
-        username: admin.username,
-        email: admin.email,
-        fullName: admin.fullName,
-        role: admin.role
-      }
-    });
-  } catch (error) {
-    console.error('Admin registration error:', error);
-    res.status(500).json({ message: 'Server error' });
-  }
+// SECURITY (C1): this endpoint used to be public and accepted `role` from the body,
+// so anyone could create a super admin. Admins are now created only by an
+// authenticated super admin via /api/superadmin. The route is kept so old clients
+// get a clear 403 instead of a 404.
+router.post('/admin/register', (req, res) => {
+  return res.status(403).json({ message: 'Admin self-registration is disabled.' });
 });
 
 module.exports = router;
