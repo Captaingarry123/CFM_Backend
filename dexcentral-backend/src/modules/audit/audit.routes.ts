@@ -11,6 +11,7 @@ import { forbidden, notFound } from '../../shared/errors.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
 import { parse } from '../../shared/validation.js';
 import { listAudit } from './audit.service.js';
+import { assertFormAuditVisible } from '../forms/access.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -29,6 +30,8 @@ export function registerAuditRoutes(app: FastifyInstance, db: Db): void {
         if (!exists.rowCount || (visible && !visible.includes(q.entityId))) throw notFound();
       } else if (q.entityType === 'user' || q.entityType === 'vessel_assignment' || q.entityType === 'team') {
         if (!who.isClientAdmin && !(q.entityType === 'user' && q.entityId === who.userId)) throw forbidden();
+      } else if (q.entityType === 'form_record' || q.entityType === 'form_template') {
+        await assertFormAuditVisible(tx, who, q.entityType, q.entityId);
       } else {
         throw forbidden('History for this kind of record is not available');
       }

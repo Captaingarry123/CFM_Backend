@@ -22,6 +22,8 @@ import { registerAssignmentRoutes } from './modules/admin/assignments.js';
 import { registerAuditRoutes } from './modules/audit/audit.routes.js';
 import { registerTeamRoutes } from './modules/admin/teams.js';
 import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
+import { registerFormTemplateRoutes } from './modules/forms/templates.routes.js';
+import { registerFormRecordRoutes } from './modules/forms/records.routes.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -120,6 +122,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerTeamRoutes(app, opts.db);
   registerAuditRoutes(app, opts.db);
   registerReferenceDataRoutes(app, opts.db);
+  registerFormTemplateRoutes(app, opts.db);
+  registerFormRecordRoutes(app, opts.db);
 
   return app;
 }

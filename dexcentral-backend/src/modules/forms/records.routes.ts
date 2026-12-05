@@ -1,0 +1,390 @@
+/**
+ * Form records: every saved form, its review chain and its history thread.
+ *
+ * Life of a record
+ *   draft --submit--> submitted --accept--> under_review --accept (last step)--> closed
+ *                         \__________return__________/
+ *                                    v
+ *                                 returned --submit--> ...
+ *   draft / returned --void (with reason)--> void
+ *
+ * The review chain comes from the template version the record was started on.
+ * A step whose role is the author's own role is skipped, so a Master filing a
+ * report is not asked to review it.
+ *
+ * Every step writes one line to the record's history (form_record_events) and
+ * one entry to the audit trail, in the same transaction as the change.
+ */
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { withContext } from '../../db/context.js';
+import type { Db, Tx } from '../../db/pool.js';
+import { badRequest, conflict, forbidden, notFound } from '../../shared/errors.js';
+import type { RequestIdentity } from '../../shared/identity.js';
+import { isoDateTime, pageQuery, parse, reason, uuid } from '../../shared/validation.js';
+import { recordAudit } from '../audit/audit.service.js';
+import { nextReference } from '../references/reference.service.js';
+import { canStart, loadViewer, requireTemplateOwner, visibleRecordsSql, type Viewer } from './access.js';
+import { checkValues, type FieldDef } from './fields.js';
+
+const STATUSES = ['draft', 'submitted', 'under_review', 'returned', 'closed', 'void'] as const;
+const values = z.record(z.string(), z.unknown()).default({});
+const comment = z.string().trim().min(2).max(4000);
+
+const SELECT = `
+  select r.id, r.reference, r.status, r."values", r.waiting_step, r.waiting_role, r.vessel_id, r.raised_from_record_id,
+         r.created_at, r.created_by, r.created_role, r.updated_at, r.submitted_at, r.closed_at, r.void_reason,
+         t.id as template_id, t.code, t.title, t.side, t.department_code, t.category,
+         v.id as version_id, v.version, v.fields, v.review_chain,
+         ves.name as vessel_name, ves.code as vessel_code,
+         cu.full_name as created_by_name, cr.name as waiting_role_name
+    from form_records r
+    join form_templates t on t.id = r.template_id
+    join form_template_versions v on v.id = r.template_version_id
+    left join vessels ves on ves.id = r.vessel_id
+    left join users cu on cu.id = r.created_by
+    left join roles cr on cr.key = r.waiting_role`;
+
+function toRecord(r: Record<string, any>) {
+  return {
+    id: r.id, reference: r.reference, status: r.status, values: r.values,
+    template: { id: r.template_id, code: r.code, title: r.title, side: r.side, departmentCode: r.department_code, category: r.category },
+    templateVersion: { id: r.version_id, number: r.version },
+    vessel: r.vessel_id ? { id: r.vessel_id, name: r.vessel_name, code: r.vessel_code } : null,
+    waitingOn: r.waiting_role ? { roleKey: r.waiting_role, roleName: r.waiting_role_name, step: r.waiting_step + 1, of: r.review_chain.length } : null,
+    reviewChain: r.review_chain as string[],
+    raisedFromRecordId: r.raised_from_record_id,
+    createdBy: { id: r.created_by, name: r.created_by_name, roleKey: r.created_role },
+    createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
+    submittedAt: r.submitted_at?.toISOString() ?? null, closedAt: r.closed_at?.toISOString() ?? null, voidReason: r.void_reason,
+  };
+}
+type FormRecord = ReturnType<typeof toRecord> & { fields: FieldDef[] };
+
+async function loadVisible(tx: Tx, viewer: Viewer, id: string): Promise<FormRecord> {
+  const params: unknown[] = [id];
+  const vis = visibleRecordsSql(viewer, params);
+  const { rows } = await tx.query(`${SELECT} where r.id = $1 and ${vis}`, params);
+  // Not found and not allowed look the same, so ids cannot be probed.
+  if (!rows[0]) throw notFound('Form record not found');
+  return { ...toRecord(rows[0]), fields: rows[0].fields };
+}
+
+/** Index of the next review step after `from`, skipping steps that are the author's own role. -1 when none is left. */
+export function nextStep(chain: string[], from: number, authorRole: string): number {
+  for (let i = from + 1; i < chain.length; i++) if (chain[i] !== authorRole) return i;
+  return -1;
+}
+
+async function addEvent(tx: Tx, who: RequestIdentity, recordId: string, action: string,
+  extra: { comment?: string | null; toUserId?: string; linkedRecordId?: string } = {}) {
+  await tx.query(
+    `insert into form_record_events (client_id, record_id, actor_user_id, actor_role, action, comment, to_user_id, linked_record_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [who.clientId, recordId, who.userId, who.roleKey, action, extra.comment ?? null, extra.toUserId ?? null, extra.linkedRecordId ?? null],
+  );
+}
+
+async function loadHistory(tx: Tx, recordId: string) {
+  const { rows } = await tx.query(
+    `select e.id::text, e.occurred_at, e.action, e.comment, e.actor_role, ro.name as actor_role_name,
+            u.full_name as actor_name, tu.full_name as to_name, e.linked_record_id, lr.reference as linked_reference
+       from form_record_events e
+       join users u on u.id = e.actor_user_id
+       left join roles ro on ro.key = e.actor_role
+       left join users tu on tu.id = e.to_user_id
+       left join form_records lr on lr.id = e.linked_record_id
+      where e.record_id = $1 order by e.id`, [recordId],
+  );
+  return rows.map((e) => ({
+    id: e.id, at: e.occurred_at.toISOString(), action: e.action, comment: e.comment,
+    by: { name: e.actor_name, roleKey: e.actor_role, roleName: e.actor_role_name },
+    forwardedTo: e.to_name, linkedRecord: e.linked_record_id ? { id: e.linked_record_id, reference: e.linked_reference } : null,
+  }));
+}
+
+function audit(tx: Tx, who: RequestIdentity, rec: FormRecord, action: string, before: unknown, after: unknown, why?: string | null) {
+  return recordAudit(tx, who, {
+    entityType: 'form_record', entityId: rec.id, entityRef: rec.reference, action, reason: why ?? null,
+    before: before === undefined ? undefined : before, after,
+  });
+}
+
+const strip = (r: FormRecord) => { const { fields: _f, ...rest } = r; return rest; };
+
+export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
+  /** Start a form. Saved as a draft; nothing is sent until it is submitted. */
+  app.post('/api/v2/forms/records', async (req, reply) => {
+    const who = req.identity();
+    const body = parse(z.object({
+      templateId: uuid, vesselId: uuid.optional(), values, raisedFromRecordId: uuid.optional(),
+    }), req.body);
+    const created = await withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const { rows } = await tx.query(
+        `select t.id, t.side, t.status, t.title, v.id as version_id, v.fields, v.filled_by
+           from form_templates t
+           join lateral (select * from form_template_versions x where x.template_id = t.id order by x.version desc limit 1) v on true
+          where t.id = $1`, [body.templateId],
+      );
+      const t = rows[0];
+      if (!t) throw notFound('Form not found');
+      if (t.status !== 'active') throw badRequest('This form has been retired');
+      if (!canStart(viewer, t.filled_by)) throw forbidden(`Your role cannot fill in "${t.title}"`);
+      if (t.side === 'vessel') {
+        if (who.scope !== 'own_vessel') throw forbidden('Vessel forms are filled on board');
+        if (!body.vesselId) throw badRequest('Choose the vessel');
+      }
+      if (body.vesselId && viewer.vessels && !viewer.vessels.includes(body.vesselId)) throw forbidden('You do not work on this vessel');
+      checkValues(t.fields, body.values, false);
+      const source = body.raisedFromRecordId ? await loadVisible(tx, viewer, body.raisedFromRecordId) : null;
+
+      const ins = await tx.query<{ id: string }>(
+        `insert into form_records (client_id, template_id, template_version_id, vessel_id, "values", raised_from_record_id, created_by, created_role)
+         values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+        [who.clientId, t.id, t.version_id, body.vesselId ?? null, JSON.stringify(body.values), source?.id ?? null, who.userId, who.roleKey],
+      );
+      const id = ins.rows[0]!.id;
+      await addEvent(tx, who, id, 'created', { linkedRecordId: source?.id });
+      if (source) await addEvent(tx, who, source.id, 'raised', { linkedRecordId: id });
+      const rec = await loadVisible(tx, viewer, id);
+      await audit(tx, who, rec, 'create', undefined, strip(rec));
+      return strip(rec);
+    });
+    reply.code(201);
+    return created;
+  });
+
+  /** Save changes to a draft or a returned record. Only its author. */
+  app.patch('/api/v2/forms/records/:id', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ values }), req.body);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const before = await loadVisible(tx, viewer, id);
+      if (before.createdBy.id !== who.userId) throw forbidden('Only the author can edit this form');
+      if (!['draft', 'returned'].includes(before.status)) throw conflict('Only a draft or a returned form can be edited');
+      checkValues(before.fields, body.values, false);
+      await tx.query(`update form_records set "values" = $2, updated_at = now() where id = $1`, [id, JSON.stringify(body.values)]);
+      const after = await loadVisible(tx, viewer, id);
+      await audit(tx, who, after, 'update', { values: before.values }, { values: after.values });
+      return strip(after);
+    });
+  });
+
+  /** Submit (or resubmit after a return). Gives the record its reference number on first submit. */
+  app.post('/api/v2/forms/records/:id/submit', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ comment: comment.optional() }), req.body ?? {});
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      if (rec.createdBy.id !== who.userId) throw forbidden('Only the author can submit this form');
+      if (!['draft', 'returned'].includes(rec.status)) throw conflict('This form has already been submitted');
+      checkValues(rec.fields, rec.values as Record<string, unknown>, true);
+
+      let reference = rec.reference;
+      if (!reference) {
+        reference = rec.template.side === 'vessel'
+          ? await nextReference(tx, who.clientId, { kind: 'vessel', vesselCode: rec.vessel!.code, rank: viewer.rankCode ?? 'XX', type: rec.template.code })
+          : await nextReference(tx, who.clientId, { kind: 'shore', department: rec.template.departmentCode, type: rec.template.code });
+      }
+      const step = nextStep(rec.reviewChain, -1, rec.createdBy.roleKey);
+      if (step === -1) {
+        await tx.query(
+          `update form_records set reference = $2, status = 'closed', waiting_step = null, waiting_role = null,
+             submitted_at = coalesce(submitted_at, now()), closed_at = now(), closed_by = $3, updated_at = now() where id = $1`,
+          [id, reference, who.userId],
+        );
+      } else {
+        await tx.query(
+          `update form_records set reference = $2, status = 'submitted', waiting_step = $3, waiting_role = $4,
+             submitted_at = coalesce(submitted_at, now()), updated_at = now() where id = $1`,
+          [id, reference, step, rec.reviewChain[step]],
+        );
+      }
+      await addEvent(tx, who, id, 'submitted', { comment: body.comment });
+      if (step === -1) await addEvent(tx, who, id, 'closed', { comment: 'No review needed for this form' });
+      const after = await loadVisible(tx, viewer, id);
+      await audit(tx, who, after, 'submit', { status: rec.status }, { status: after.status, reference, waitingOn: after.waitingOn });
+      return strip(after);
+    });
+  });
+
+  /** The reviewer whose turn it is accepts: on to the next step, or closed after the last one. */
+  app.post('/api/v2/forms/records/:id/accept', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ comment: comment.optional() }), req.body ?? {});
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      if (!rec.waitingOn || rec.waitingOn.roleKey !== who.roleKey) throw forbidden('This form is not waiting on your role');
+      const step = nextStep(rec.reviewChain, rec.waitingOn.step - 1, rec.createdBy.roleKey);
+      if (step === -1) {
+        await tx.query(
+          `update form_records set status = 'closed', waiting_step = null, waiting_role = null, closed_at = now(), closed_by = $2,
+             updated_at = now() where id = $1`, [id, who.userId],
+        );
+        await addEvent(tx, who, id, 'closed', { comment: body.comment });
+      } else {
+        await tx.query(
+          `update form_records set status = 'under_review', waiting_step = $2, waiting_role = $3, updated_at = now() where id = $1`,
+          [id, step, rec.reviewChain[step]],
+        );
+        await addEvent(tx, who, id, 'accepted', { comment: body.comment });
+      }
+      const after = await loadVisible(tx, viewer, id).catch(() => null);
+      const result = after ?? { ...strip(rec), status: step === -1 ? 'closed' : 'under_review' };
+      await audit(tx, who, rec, step === -1 ? 'close' : 'accept', { status: rec.status, waitingOn: rec.waitingOn },
+        { status: result.status, waitingOn: after?.waitingOn ?? null });
+      return after ? strip(after) : result;
+    });
+  });
+
+  /** The reviewer whose turn it is sends it back to the author, with a comment saying why. */
+  app.post('/api/v2/forms/records/:id/return', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ comment }), req.body);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      if (!rec.waitingOn || rec.waitingOn.roleKey !== who.roleKey) throw forbidden('This form is not waiting on your role');
+      await tx.query(
+        `update form_records set status = 'returned', waiting_step = null, waiting_role = null, updated_at = now() where id = $1`, [id],
+      );
+      await addEvent(tx, who, id, 'returned', { comment: body.comment });
+      await audit(tx, who, rec, 'return', { status: rec.status, waitingOn: rec.waitingOn }, { status: 'returned' }, body.comment);
+      return { ...strip(rec), status: 'returned', waitingOn: null };
+    });
+  });
+
+  /** Forward to a colleague: they can read the record and its history from now on. */
+  app.post('/api/v2/forms/records/:id/forward', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ userId: uuid, note: comment }), req.body);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      const u = await tx.query<{ status: string }>('select status from users where id = $1', [body.userId]);
+      if (!u.rows[0] || u.rows[0].status !== 'active') throw badRequest('Choose an active colleague');
+      await tx.query(
+        `insert into form_record_participants (client_id, record_id, user_id, added_by) values ($1, $2, $3, $4)
+         on conflict (record_id, user_id) do nothing`, [who.clientId, id, body.userId, who.userId],
+      );
+      await addEvent(tx, who, id, 'forwarded', { comment: body.note, toUserId: body.userId });
+      await audit(tx, who, rec, 'forward', undefined, { toUserId: body.userId, note: body.note });
+      return { history: await loadHistory(tx, id) };
+    });
+  });
+
+  /** A comment on the record's history thread, by anyone who can see it. */
+  app.post('/api/v2/forms/records/:id/comments', async (req, reply) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ comment }), req.body);
+    const result = await withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      await addEvent(tx, who, id, 'commented', { comment: body.comment });
+      await audit(tx, who, rec, 'comment', undefined, { comment: body.comment });
+      return { history: await loadHistory(tx, id) };
+    });
+    reply.code(201);
+    return result;
+  });
+
+  /** Cancel a record that should not exist. Kept, marked void, with the reason. */
+  app.post('/api/v2/forms/records/:id/void', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(z.object({ reason }), req.body);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      if (rec.status === 'void') throw conflict('This form is already void');
+      const authorUnsent = rec.createdBy.id === who.userId && ['draft', 'returned'].includes(rec.status);
+      if (!authorUnsent) requireTemplateOwner(who);
+      await tx.query(
+        `update form_records set status = 'void', void_reason = $2, waiting_step = null, waiting_role = null,
+           updated_at = now() where id = $1`, [id, body.reason],
+      );
+      await addEvent(tx, who, id, 'voided', { comment: body.reason });
+      await audit(tx, who, rec, 'void', { status: rec.status }, { status: 'void' }, body.reason);
+      return strip(await loadVisible(tx, viewer, id));
+    });
+  });
+
+  /** One record with its form layout and its full history from opening to closing. */
+  app.get('/api/v2/forms/records/:id', async (req) => {
+    const who = req.identity();
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      const params: unknown[] = [id];
+      const vis = visibleRecordsSql(viewer, params);
+      const raised = await tx.query(`${SELECT} where r.raised_from_record_id = $1 and ${vis} order by r.created_at`, params);
+      return {
+        ...strip(rec),
+        fields: rec.fields,
+        history: await loadHistory(tx, id),
+        raisedRecords: raised.rows.map((r) => { const x = toRecord(r); return { id: x.id, reference: x.reference, title: x.template.title, status: x.status }; }),
+        canEdit: rec.createdBy.id === who.userId && ['draft', 'returned'].includes(rec.status),
+        canReview: rec.waitingOn?.roleKey === who.roleKey,
+      };
+    });
+  });
+
+  /**
+   * The records table of the hub. Filters match the screen: department / category tab,
+   * form, status, vessel, dates, search on reference or form title, and
+   * "waiting on me" for the inbox and dashboard.
+   */
+  app.get('/api/v2/forms/records', async (req) => {
+    const who = req.identity();
+    const q = parse(pageQuery.extend({
+      side: z.enum(['vessel', 'office']).optional(),
+      departmentCode: z.string().regex(/^[A-Z]{3}$/).optional(),
+      category: z.string().trim().max(60).optional(),
+      templateId: uuid.optional(),
+      status: z.enum(STATUSES).optional(),
+      vesselId: uuid.optional(),
+      from: isoDateTime.optional(),
+      to: isoDateTime.optional(),
+      waitingOnMe: z.enum(['true', 'false']).optional(),
+      mine: z.enum(['true', 'false']).optional(),
+    }), req.query);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const params: unknown[] = [];
+      const where = [visibleRecordsSql(viewer, params)];
+      const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.replaceAll('?', `$${params.length}`)); };
+      if (q.side) add('t.side = ?', q.side);
+      if (q.departmentCode) add('t.department_code = ?', q.departmentCode);
+      if (q.category) add('t.category = ?', q.category);
+      if (q.templateId) add('r.template_id = ?', q.templateId);
+      if (q.status) add('r.status = ?', q.status);
+      if (q.vesselId) add('r.vessel_id = ?', q.vesselId);
+      if (q.from) add('r.created_at >= ?', q.from);
+      if (q.to) add('r.created_at < ?', q.to);
+      if (q.search) add('(r.reference ilike ? or t.title ilike ?)', `%${q.search}%`);
+      if (q.waitingOnMe === 'true') add('r.waiting_role = ?', who.roleKey);
+      if (q.mine === 'true') add('r.created_by = ?', who.userId);
+      const whereSql = `where ${where.join(' and ')}`;
+      const total = await tx.query<{ n: string }>(
+        `select count(*) as n from form_records r join form_templates t on t.id = r.template_id
+           join form_template_versions v on v.id = r.template_version_id ${whereSql}`, params,
+      );
+      params.push(q.pageSize, (q.page - 1) * q.pageSize);
+      const { rows } = await tx.query(
+        `${SELECT} ${whereSql} order by r.updated_at desc limit $${params.length - 1} offset $${params.length}`, params,
+      );
+      return { items: rows.map(toRecord), page: q.page, pageSize: q.pageSize, total: Number(total.rows[0]!.n) };
+    });
+  });
+}
