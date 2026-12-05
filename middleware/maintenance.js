@@ -78,12 +78,10 @@ async function maintenanceMiddleware(req, res, next) {
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       if (decoded) {
-        if (decoded.role === 'super_admin' || decoded.role === 'Super Admin' || decoded.email === 'superadmin@gmail.com') {
-          return next();
-        }
+        // SECURITY (C2): no bypass from token claims or email; check the Admin record.
         if (decoded.type === 'admin' && decoded.id) {
           const admin = await Admin.findById(decoded.id).select('role email').lean();
-          if (admin && (admin.role === 'super_admin' || admin.role === 'Super Admin' || admin.email === 'superadmin@gmail.com')) {
+          if (admin && (admin.role === 'super_admin' || admin.role === 'Super Admin')) {
             return next();
           }
         }

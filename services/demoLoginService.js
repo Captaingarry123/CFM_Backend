@@ -16,7 +16,8 @@ function decodeDemoPassword() {
 }
 
 function publicStatus() {
-  if (!cache.enabled) {
+  // Never advertise the demo password from a server where demo login is not allowed.
+  if (!cache.enabled || !demoLoginAllowedOnThisServer()) {
     return { enabled: false };
   }
   const passwordBin = DEMO_PASSWORD_BIN.toString('hex');
@@ -73,7 +74,18 @@ async function isDemoLoginEnabled() {
   return Boolean(cache.enabled);
 }
 
+/**
+ * SECURITY (C4): the demo password is in the source code (hex is not secret), and
+ * when the admin toggle was on it unlocked every vessel and staff account on the
+ * live system. Demo unlock now also requires ALLOW_DEMO_LOGIN=true in the server
+ * environment, which must only be set on a demo/staging server, never production.
+ */
+function demoLoginAllowedOnThisServer() {
+  return String(process.env.ALLOW_DEMO_LOGIN || '').toLowerCase() === 'true';
+}
+
 async function isDemoUnlock(password) {
+  if (!demoLoginAllowedOnThisServer()) return false;
   if (!isDemoPassword(password)) return false;
   return isDemoLoginEnabled();
 }

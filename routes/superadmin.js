@@ -131,16 +131,9 @@ router.post('/website-status', async (req, res) => {
       }
 
       // Look up super admin
-      let admin = null;
-      if (req.user?.email) {
-        admin = await Admin.findOne({ email: req.user.email });
-      }
-      if (!admin) {
-        admin = await Admin.findOne({ email: 'superadmin@gmail.com' });
-      }
-      if (!admin) {
-        admin = await Admin.findOne({ role: 'super_admin' });
-      }
+      // Re-verify the password of the super admin who is actually logged in,
+      // not of whichever super admin record is found first.
+      const admin = await Admin.findById(req.user._id);
 
       if (!admin) {
         return res.status(403).json({ success: false, message: 'Super Admin account not found.' });

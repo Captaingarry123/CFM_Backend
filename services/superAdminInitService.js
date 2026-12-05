@@ -667,10 +667,18 @@ async function ensureSuperAdminExists() {
   try {
     let admin = await Admin.findOne({ email: 'superadmin@gmail.com' });
     if (!admin) {
+      // SECURITY: the initial password used to be hard-coded here, so it is public.
+      // The first super admin is created only when SUPERADMIN_INITIAL_PASSWORD is
+      // set in the environment. Change it after first login.
+      const initialPassword = process.env.SUPERADMIN_INITIAL_PASSWORD;
+      if (!initialPassword || initialPassword.length < 12) {
+        console.warn('[INIT] No Super Admin exists and SUPERADMIN_INITIAL_PASSWORD (min 12 chars) is not set; skipping creation.');
+        return;
+      }
       admin = new Admin({
         username: 'superadmin',
         email: 'superadmin@gmail.com',
-        password: '-Admin@00',
+        password: initialPassword,
         fullName: 'Super Administrator',
         role: 'super_admin',
         isActive: true,

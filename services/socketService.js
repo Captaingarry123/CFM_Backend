@@ -29,8 +29,37 @@ function initSocket(httpServer) {
     },
   });
 
+  /**
+   * SECURITY (C5): the default namespace used to accept anyone, and every
+   * emitSocketEvent() went to every connected socket, so other tenants' crew and
+   * crew-change records were pushed to strangers in real time. Now:
+   *   - a socket with a valid session token joins its tenant room
+   *     (`tenant:<clientId>`) or, for platform admins, `platform:admin`;
+   *   - a socket without a token may still connect (public pages listen for
+   *     the demo-login status) but joins no room and receives no tenant data;
+   *   - client-sent relay events go only to the sender's own tenant room.
+   */
+  io.use(async (socket, next) => {
+    socket.data.rooms = [];
+    const token = socket.handshake.auth?.token || '';
+    if (!token) return next();
+    try {
+      const decoded = await verifyActiveSessionToken(String(token));
+      socket.data.rooms = await resolveDefaultNamespaceRooms(decoded);
+    } catch (error) {
+      socket.data.rooms = [];
+    }
+    return next();
+  });
+
   io.on('connection', (socket) => {
     console.log('⚡ [Socket.IO] Client connected:', socket.id);
+    (socket.data.rooms || []).forEach((room) => socket.join(room));
+    const tenantRoom = (socket.data.rooms || []).find((r) => r.startsWith('tenant:'));
+    const relay = (event, data) => {
+      if (!tenantRoom) return; // unauthenticated or admin-only sockets cannot relay
+      socket.to(tenantRoom).emit(event, data);
+    };
     try {
       const { getCachedDemoLoginStatus, EVENT } = require('./demoLoginService');
       socket.emit(EVENT, getCachedDemoLoginStatus());
@@ -40,17 +69,17 @@ function initSocket(httpServer) {
 
     // Relay Gantt schedule changes (drag & drop / edit) to other users
     socket.on('gantt:update', (data) => {
-      socket.broadcast.emit('gantt:schedule_updated', data);
+      relay('gantt:schedule_updated', data);
     });
 
     // Relay Sign-On / Sign-Off changes
     socket.on('signonoff:change', (data) => {
-      socket.broadcast.emit('crew_change:created', data);
+      relay('crew_change:created', data);
     });
 
     // Relay record deletion
     socket.on('crew_change:delete', (data) => {
-      socket.broadcast.emit('crew_change:deleted', data);
+      relay('crew_change:deleted', data);
     });
 
     socket.on('demo_login:get', () => {
@@ -344,13 +373,57 @@ function getIO() {
   return io;
 }
 
+async function resolveDefaultNamespaceRooms(decoded) {
+  if (!decoded?.type || !decoded?.id) return [];
+  if (decoded.type === 'admin') return [PLATFORM_ADMIN_ROOM];
+  if (decoded.type === 'client' || decoded.type === 'operation') {
+    return [`tenant:${String(decoded.id)}`];
+  }
+  if (decoded.type === 'vessel') {
+    const VesselUser = require('../models/VesselUser');
+    const vesselUser = await VesselUser.findById(decoded.id).select('vessel isActive').populate('vessel', 'client').lean();
+    const clientId = vesselUser?.isActive !== false ? vesselUser?.vessel?.client : null;
+    return clientId ? [`tenant:${String(clientId)}`] : [];
+  }
+  return [];
+}
+
+const PLATFORM_ADMIN_ROOM = 'platform:admin';
+
+function idString(value) {
+  if (!value) return '';
+  if (typeof value === 'object') return String(value._id || value.id || '');
+  return String(value);
+}
+
+/** Find which tenant an event belongs to from its payload. */
+function tenantIdFromPayload(data) {
+  if (!data || typeof data !== 'object') return '';
+  const candidates = [
+    data.clientId, data.client, data.tenantId,
+    data.crewChange?.client, data.crew_change?.client, data.record?.client, data.data?.client,
+  ];
+  for (const c of candidates) {
+    const id = idString(c);
+    if (id && /^[a-f0-9]{24}$/i.test(id)) return id;
+  }
+  return '';
+}
+
+/**
+ * Emit on the default namespace, scoped (C5). Events go to the owning tenant's
+ * room and to platform admins. If the tenant cannot be determined from the
+ * payload the event goes to platform admins only: failing closed means some
+ * live updates may need a page refresh, which is better than leaking data.
+ */
 function emitSocketEvent(event, data) {
-  if (io) {
-    try {
-      io.emit(event, data);
-    } catch (e) {
-      console.warn('Socket emit failed:', e.message);
-    }
+  if (!io) return;
+  try {
+    const tenantId = tenantIdFromPayload(data);
+    const target = tenantId ? io.to(`tenant:${tenantId}`).to(PLATFORM_ADMIN_ROOM) : io.to(PLATFORM_ADMIN_ROOM);
+    target.emit(event, data);
+  } catch (e) {
+    console.warn('Socket emit failed:', e.message);
   }
 }
 

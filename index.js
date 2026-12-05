@@ -133,6 +133,26 @@ app.post('/api/admin/profile/avatar', auth, adminAuth, (req, res, next) => {
 
 // Routes — Login + Admin Management sections only
 app.use('/api/media', require('./routes/media'));
+// SECURITY: brute-force protection on login and password endpoints.
+// 10 attempts per 15 minutes per IP and login name; successful logins do not count.
+const rateLimit = require('express-rate-limit');
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => {
+    const who = String(req.body?.email || req.body?.username || req.body?.vesselName || '').toLowerCase().slice(0, 200);
+    return `${rateLimit.ipKeyGenerator ? rateLimit.ipKeyGenerator(req.ip) : req.ip}|${who}`;
+  },
+  message: { message: 'Too many attempts. Please wait 15 minutes and try again.' },
+});
+app.use(
+  ['/api/auth/admin/login', '/api/auth/superadmin/login', '/api/auth/client/login',
+    '/api/auth/operation/login', '/api/auth/vessel/login', '/api/auth/staff/change-password'],
+  loginLimiter
+);
 app.use('/api/auth', require('./routes/auth'));
 // STEP 6 — shared Crew Database for shore portals (GET/POST/PUT /api/crew)
 // Admin / register / document routes fall through to routes/crew.js

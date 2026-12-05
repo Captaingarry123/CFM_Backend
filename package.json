@@ -8,7 +8,8 @@
     "start": "node scripts/free-port.js && node index.js",
     "dev": "node scripts/free-port.js && nodemon index.js",
     "seed:live": "node scripts/seed-live-fleet-data.js",
-    "seed:repair-ids": "node scripts/seed-live-fleet-data.js --repair-only"
+    "seed:repair-ids": "node scripts/seed-live-fleet-data.js --repair-only",
+    "test:security": "node tests/security-phase0.test.js"
   },
   "overrides": {
     "fast-xml-parser": "5.5.8"
@@ -41,6 +42,7 @@
     "xlsx-prototype-pollution-fixed": "^0.19.3"
   },
   "devDependencies": {
-    "nodemon": "^3.0.2"
+    "nodemon": "^3.0.2",
+    "socket.io-client": "^4.8.4"
   }
 }
