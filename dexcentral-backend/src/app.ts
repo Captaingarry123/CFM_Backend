@@ -8,6 +8,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
+import cors from '@fastify/cors';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db/pool.js';
 import { fromPgError, HttpError, unauthorized } from './shared/errors.js';
@@ -20,6 +21,7 @@ import { registerAdminVesselRoutes } from './modules/admin/vessels.js';
 import { registerAssignmentRoutes } from './modules/admin/assignments.js';
 import { registerAuditRoutes } from './modules/audit/audit.routes.js';
 import { registerTeamRoutes } from './modules/admin/teams.js';
+import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -38,6 +40,12 @@ export interface AppOptions {
   logLevel?: string;
   /** Login attempts per IP per 15 minutes. Tests raise it because every request comes from 127.0.0.1. */
   loginLimitPerIp?: number;
+  /**
+   * Browser origins allowed to call the API from another domain. In AWS the website
+   * and the API share one domain (CloudFront sends /api/* to the load balancer), so
+   * this stays empty there. Local development lists http://localhost:3000.
+   */
+  corsOrigins?: string[];
 }
 
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -62,6 +70,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   await app.register(helmet);
+  await app.register(cors, {
+    origin: opts.corsOrigins?.length ? opts.corsOrigins : false,
+    exposedHeaders: ['x-request-id'],
+    allowedHeaders: ['authorization', 'content-type', 'x-request-id'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  });
   await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute' });
 
   const auth = new AuthService(opts.db, opts.auth);
@@ -105,6 +119,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerAssignmentRoutes(app, opts.db);
   registerTeamRoutes(app, opts.db);
   registerAuditRoutes(app, opts.db);
+  registerReferenceDataRoutes(app, opts.db);
 
   return app;
 }

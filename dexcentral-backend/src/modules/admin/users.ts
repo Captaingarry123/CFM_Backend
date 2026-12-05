@@ -86,15 +86,24 @@ export function registerAdminUserRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/v2/admin/users', async (req) => {
     const who = req.identity();
     requireClientAdmin(who);
-    const q = parse(pageQuery.extend({ roleKey: z.string().optional(), status: z.enum(['active', 'suspended']).optional() }), req.query);
+    const q = parse(pageQuery.extend({
+      roleKey: z.string().optional(),
+      status: z.enum(['active', 'suspended']).optional(),
+      // Used by the vessel hub ("who can own crewing vessels?") and the team form.
+      assignmentArea: z.string().regex(/^[A-Z]{3}$/).optional(),
+      departmentCode: z.string().regex(/^[A-Z]{3}$/).optional(),
+    }), req.query);
     return withContext(db, who, async (tx) => {
       const where: string[] = [];
       const params: unknown[] = [];
       if (q.search) { params.push(`%${q.search}%`); where.push(`(u.full_name ilike $${params.length} or u.email ilike $${params.length})`); }
       if (q.roleKey) { params.push(q.roleKey); where.push(`u.role_key = $${params.length}`); }
       if (q.status) { params.push(q.status); where.push(`u.status = $${params.length}`); }
+      if (q.assignmentArea) { params.push(q.assignmentArea); where.push(`r.assignment_area = $${params.length}`); }
+      if (q.departmentCode) { params.push(q.departmentCode); where.push(`r.department_code = $${params.length}`); }
       const whereSql = where.length ? `where ${where.join(' and ')}` : '';
-      const total = await tx.query<{ n: string }>(`select count(*) as n from users u ${whereSql}`, params);
+      const total = await tx.query<{ n: string }>(
+        `select count(*) as n from users u join roles r on r.key = u.role_key ${whereSql}`, params);
       params.push(q.pageSize, (q.page - 1) * q.pageSize);
       const { rows } = await tx.query(
         `select ${USER_COLUMNS} from users u join roles r on r.key = u.role_key ${whereSql}

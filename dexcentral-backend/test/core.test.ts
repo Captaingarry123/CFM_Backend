@@ -369,3 +369,33 @@ describe('vessel hub: splitting the fleet by the org chart', () => {
     for (const id of ids6) expect(mdIds).toContain(id);
   });
 });
+
+describe('admin panel support', () => {
+  it('lists departments, areas and roles for the forms', async () => {
+    const res = await env.app.inject({ method: 'GET', url: '/api/v2/reference-data', headers: as(tokenA) });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.areas.map((a: { code: string }) => a.code)).toContain('CRW');
+    const co = body.roles.find((r: { key: string }) => r.key === 'crewing-officer');
+    expect(co.assignmentArea).toBe('CRW');
+    expect((await env.app.inject({ method: 'GET', url: '/api/v2/reference-data' })).statusCode).toBe(401);
+  });
+
+  it('filters users by the area they own vessels in', async () => {
+    const officer = await createUser(tokenA);
+    const tech = await createUser(tokenA, { roleKey: 'tech-superintendent' });
+    expect([officer.res.statusCode, tech.res.statusCode]).toEqual([201, 201]);
+    const res = await env.app.inject({ method: 'GET', url: '/api/v2/admin/users?assignmentArea=CRW&pageSize=200', headers: as(tokenA) });
+    const ids = res.json().items.map((u: { id: string }) => u.id);
+    expect(ids).toContain(officer.id);
+    expect(ids).not.toContain(tech.id);
+    expect(res.json().total).toBe(res.json().items.length);
+  });
+
+  it('answers browsers only from allowed origins', async () => {
+    const ok = await env.app.inject({ method: 'OPTIONS', url: '/api/v2/auth/login', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'POST' } });
+    expect(ok.headers['access-control-allow-origin']).toBe('http://localhost:3000');
+    const bad = await env.app.inject({ method: 'OPTIONS', url: '/api/v2/auth/login', headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST' } });
+    expect(bad.headers['access-control-allow-origin']).toBeUndefined();
+  });
+});

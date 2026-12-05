@@ -23,7 +23,7 @@ export async function startTestApp(): Promise<TestEnv> {
   const db = createPool(urls.app);
   const owner = new pg.Pool({ connectionString: urls.owner });
   const app = await buildApp({
-    db, logLevel: 'silent', loginLimitPerIp: 10_000,
+    db, logLevel: 'silent', loginLimitPerIp: 10_000, corsOrigins: ['http://localhost:3000'],
     auth: { jwtSecret: 'test-secret-that-is-at-least-32-characters', accessTokenMinutes: 15, sessionHours: 12 },
   });
   return { app, owner, close: async () => { await app.close(); await db.end(); await owner.end(); } };

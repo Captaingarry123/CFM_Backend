@@ -7,6 +7,7 @@ const db = createPool(config.DATABASE_URL);
 const app = await buildApp({
   db,
   logLevel: config.LOG_LEVEL,
+  corsOrigins: config.CORS_ORIGINS,
   auth: { jwtSecret: config.JWT_SECRET, accessTokenMinutes: config.ACCESS_TOKEN_MINUTES, sessionHours: config.SESSION_HOURS },
 });
 
