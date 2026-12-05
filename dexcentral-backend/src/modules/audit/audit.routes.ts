@@ -1,0 +1,38 @@
+/**
+ * GET /api/v2/audit?entityType=vessel&entityId=... : one endpoint for every History panel.
+ * Read-only: there is no route that changes or deletes audit entries, and the database
+ * would refuse anyway.
+ */
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { withContext } from '../../db/context.js';
+import type { Db } from '../../db/pool.js';
+import { forbidden, notFound } from '../../shared/errors.js';
+import { visibleVesselIds } from '../../shared/permissions.js';
+import { parse } from '../../shared/validation.js';
+import { listAudit } from './audit.service.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const query = z.object({ entityType: z.string().regex(/^[a-z_]{2,40}$/), entityId: z.string().min(1).max(100) });
+
+export function registerAuditRoutes(app: FastifyInstance, db: Db): void {
+  app.get('/api/v2/audit', async (req) => {
+    const who = req.identity();
+    const q = parse(query, req.query);
+    return withContext(db, who, async (tx) => {
+      // Who may read whose history. Each new module adds its entity types here.
+      if (q.entityType === 'vessel') {
+        if (!UUID.test(q.entityId)) throw notFound();
+        const exists = await tx.query('select 1 from vessels where id = $1', [q.entityId]); // RLS: own client only
+        const visible = await visibleVesselIds(tx, who);
+        if (!exists.rowCount || (visible && !visible.includes(q.entityId))) throw notFound();
+      } else if (q.entityType === 'user' || q.entityType === 'vessel_assignment' || q.entityType === 'team') {
+        if (!who.isClientAdmin && !(q.entityType === 'user' && q.entityId === who.userId)) throw forbidden();
+      } else {
+        throw forbidden('History for this kind of record is not available');
+      }
+      return { items: await listAudit(tx, q.entityType, q.entityId) };
+    });
+  });
+}
