@@ -22,6 +22,9 @@ export default async function setup() {
   end $$`);
   await admin.query(`alter role dexcentral_owner login password 'test_owner'`);
   await admin.query(`alter role dexcentral_app login password 'test_app'`);
+  // In AWS the owner creates dexcentral_app (migration 002), which on PostgreSQL 16 gives it
+  // admin rights over that role. Mirror that, so the password-setting step can be tested.
+  await admin.query(`grant dexcentral_app to dexcentral_owner with admin option, inherit false, set false`);
   await admin.query(`create database ${DB} owner dexcentral_owner`);
   await admin.end();
 

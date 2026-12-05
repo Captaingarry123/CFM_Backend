@@ -1,0 +1,11 @@
+# Copy to clients.tfvars. Not secret, but it lists clients: keep the repo private.
+allowed_regions       = ["ap-south-1", "ap-southeast-1"]
+audit_log_bucket_name = "dexcentral-org-audit-logs-CHANGE-ME"
+
+clients = {
+  acme = {
+    legal_name    = "Acme Shipping Pte Ltd"
+    account_email = "aws+acme@dexcentral.example"
+    stage         = "pilot"
+  }
+}
