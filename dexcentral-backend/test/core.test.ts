@@ -392,6 +392,25 @@ describe('admin panel support', () => {
     expect(res.json().total).toBe(res.json().items.length);
   });
 
+  it('moves a vessel on the same date it was assigned (a same-day correction)', async () => {
+    const a = await createUser(tokenA);
+    const b = await createUser(tokenA);
+    const v = await createVessel(tokenA);
+    const day = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())).toISOString();
+    const assign = await env.app.inject({ method: 'POST', url: '/api/v2/admin/vessel-assignments/bulk', headers: as(tokenA),
+      payload: { userId: a.id, areaCode: 'CRW', vesselIds: [v.id], validFrom: day } });
+    expect(assign.statusCode).toBe(201);
+    const tr = await env.app.inject({ method: 'POST', url: '/api/v2/admin/vessel-assignments/transfer', headers: as(tokenA),
+      payload: { areaCode: 'CRW', vesselIds: [v.id], toUserId: b.id, effectiveFrom: day, reason: 'Assigned to the wrong officer' } });
+    expect(tr.statusCode).toBe(200);
+    const hub = (await env.app.inject({ method: 'GET', url: '/api/v2/admin/vessel-hub?areaCode=CRW&pageSize=200', headers: as(tokenA) })).json();
+    expect(hub.items.find((x: { id: string }) => x.id === v.id).owners.CRW.owner.userId).toBe(b.id);
+    // The first, cancelled ownership stays in the history.
+    const pf = (await env.app.inject({ method: 'GET', url: `/api/v2/admin/users/${a.id}/portfolio`, headers: as(tokenA) })).json().items;
+    expect(pf[0].endedAt).not.toBeNull();
+    expect(pf[0].endReason).toBe('Assigned to the wrong officer');
+  });
+
   it('answers browsers only from allowed origins', async () => {
     const ok = await env.app.inject({ method: 'OPTIONS', url: '/api/v2/auth/login', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'POST' } });
     expect(ok.headers['access-control-allow-origin']).toBe('http://localhost:3000');

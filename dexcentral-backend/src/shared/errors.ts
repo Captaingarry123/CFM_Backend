@@ -28,7 +28,10 @@ export function fromPgError(err: unknown): HttpError | null {
     if (e.constraint === 'one_cover_per_vessel_area') return conflict('This vessel already has cover in this area for these dates');
     return conflict('Overlapping dates');
   }
-  if (e?.code === '23514') return badRequest('Invalid value', { constraint: e.constraint });
+  if (e?.code === '23514') {
+    if (/valid|access/.test(String(e.constraint))) return badRequest('The end date must be after the start date', { constraint: e.constraint });
+    return badRequest('Invalid value', { constraint: e.constraint });
+  }
   if (e?.code === '23503') return badRequest('Referenced record does not exist', { constraint: e.constraint });
   return null;
 }

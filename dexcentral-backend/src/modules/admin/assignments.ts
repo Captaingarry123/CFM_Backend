@@ -155,7 +155,16 @@ export function registerAssignmentRoutes(app: FastifyInstance, db: Db): void {
         const current = rows[0] ? toAssignment(rows[0]) : null;
         if (current?.userId === body.toUserId) continue;
         if (current) {
-          await tx.query(`update vessel_assignments set valid_until = $2, ended_by = $3, end_reason = $4 where id = $1`,
+          // Normal case: the old owner held the vessel until the transfer date.
+          // Same-start case (assigned and moved on the same date, e.g. a correction):
+          // the old ownership never really ran, so it is ended (cancelled) rather than
+          // shortened to a zero-length period, which the database would reject.
+          await tx.query(
+            `update vessel_assignments
+                set valid_until = case when valid_from < $2 then $2 else valid_until end,
+                    ended_at    = case when valid_from < $2 then ended_at else now() end,
+                    ended_by = $3, end_reason = $4
+              where id = $1`,
             [current.id, body.effectiveFrom, who.userId, body.reason]);
           await recordAudit(tx, who, {
             entityType: 'vessel_assignment', entityId: current.id, action: 'transfer_out', reason: body.reason,
