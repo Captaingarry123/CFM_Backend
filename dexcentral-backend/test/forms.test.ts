@@ -175,6 +175,12 @@ describe('a garbage handover receipt from draft to closed', () => {
     expect(detail.body.history[3].comment).toBe('Add the berth');
   });
 
+  it('finds colleagues to forward to by name or role', async () => {
+    const res = await api(t['env-compliance-officer']!, 'GET', '/api/v2/forms/colleagues?search=Crewing');
+    expect(res.body.items.map((u: any) => u.id)).toContain(ids['crewing-officer']);
+    expect(Object.keys(res.body.items[0]).sort()).toEqual(['id', 'name', 'roleName']);
+  });
+
   it('forwarding lets a colleague read it, and is in the history', async () => {
     const fwd = await api(t['env-compliance-officer']!, 'POST', `/api/v2/forms/records/${id}/forward`, {
       userId: ids['crewing-officer'], note: 'For the owner query',
@@ -253,5 +259,7 @@ describe('versions', () => {
     const v = await api(t['chief-officer']!, 'POST', `/api/v2/forms/records/${draft.body.id}/void`, { reason: 'Started by mistake' });
     expect(v.body.status).toBe('void');
     expect(v.body.voidReason).toBe('Started by mistake');
+    // Never submitted, so it stays private to its author.
+    expect((await api(t['master']!, 'GET', `/api/v2/forms/records/${draft.body.id}`)).status).toBe(404);
   });
 });

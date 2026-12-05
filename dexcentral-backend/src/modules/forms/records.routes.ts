@@ -262,6 +262,20 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
     });
   });
 
+  /** Colleagues to forward to: active users of the client, by name or role, with only name and role shown. */
+  app.get('/api/v2/forms/colleagues', async (req) => {
+    const who = req.identity();
+    const q = parse(z.object({ search: z.string().trim().min(2).max(100) }), req.query);
+    return withContext(db, who, async (tx) => {
+      const { rows } = await tx.query(
+        `select u.id, u.full_name, r.name as role_name from users u join roles r on r.key = u.role_key
+          where u.status = 'active' and u.id <> $1 and (u.full_name ilike $2 or r.name ilike $2)
+          order by u.full_name limit 20`, [who.userId, `%${q.search}%`],
+      );
+      return { items: rows.map((u) => ({ id: u.id, name: u.full_name, roleName: u.role_name })) };
+    });
+  });
+
   /** Forward to a colleague: they can read the record and its history from now on. */
   app.post('/api/v2/forms/records/:id/forward', async (req) => {
     const who = req.identity();

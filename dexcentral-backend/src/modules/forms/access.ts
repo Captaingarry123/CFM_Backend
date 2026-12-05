@@ -59,8 +59,8 @@ export function visibleRecordsSql(viewer: Viewer, params: unknown[]): string {
   const { who } = viewer;
   const p = (value: unknown) => { params.push(value); return `$${params.length}`; };
   const me = p(who.userId);
-  // Drafts are private to their author until submitted.
-  const notOthersDraft = `(r.status <> 'draft' or r.created_by = ${me})`;
+  // Drafts are private to their author until submitted, and stay private if cancelled unsent.
+  const notOthersDraft = `(r.submitted_at is not null or r.created_by = ${me})`;
   if (who.isClientAdmin) return notOthersDraft;
   const mine = `(r.created_by = ${me} or exists (select 1 from form_record_participants fp where fp.record_id = r.id and fp.user_id = ${me}))`;
   const senior = viewer.level <= 2 && who.departmentCode !== 'VSL';
