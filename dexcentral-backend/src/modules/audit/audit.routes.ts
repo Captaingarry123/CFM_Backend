@@ -11,6 +11,7 @@ import { forbidden, notFound } from '../../shared/errors.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
 import { parse } from '../../shared/validation.js';
 import { listAudit } from './audit.service.js';
+import { assertContractAuditVisible } from '../contracts/contracts.routes.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -29,6 +30,10 @@ export function registerAuditRoutes(app: FastifyInstance, db: Db): void {
         if (!exists.rowCount || (visible && !visible.includes(q.entityId))) throw notFound();
       } else if (q.entityType === 'user' || q.entityType === 'vessel_assignment' || q.entityType === 'team') {
         if (!who.isClientAdmin && !(q.entityType === 'user' && q.entityId === who.userId)) throw forbidden();
+      } else if (q.entityType === 'contract') {
+        await assertContractAuditVisible(tx, who, q.entityId);
+      } else if (q.entityType === 'crew_member') {
+        if (who.departmentCode !== 'CRW' && !who.isClientAdmin) throw forbidden();
       } else {
         throw forbidden('History for this kind of record is not available');
       }
