@@ -25,6 +25,8 @@ import { registerContractRoutes } from './modules/contracts/contracts.routes.js'
 import { registerWorkflowRoutes } from './modules/workflow/workflow.routes.js';
 import { registerRiskRoutes } from './modules/risk/risk.routes.js';
 import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
+import { registerFormTemplateRoutes } from './modules/forms/templates.routes.js';
+import { registerFormRecordRoutes } from './modules/forms/records.routes.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -139,6 +141,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerContractRoutes(app, opts.db);
   registerWorkflowRoutes(app, opts.db);
   registerRiskRoutes(app, opts.db);
+  registerFormTemplateRoutes(app, opts.db);
+  registerFormRecordRoutes(app, opts.db);
 
   return app;
 }

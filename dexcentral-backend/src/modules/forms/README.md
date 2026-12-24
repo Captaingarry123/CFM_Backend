@@ -1,0 +1,66 @@
+# Forms hub
+
+Every form a ship manager uses, per department, filled and saved any time. Each
+saved form is a record with a reference number, a review chain and one history
+thread from opening to closing that prints on A4 and can be forwarded.
+
+Plan and starter catalogue: https://claude.ai/artifact/41eCQj9rSwN8kXa7XRjPAv
+
+## Why it is built this way
+
+- **Each client's own forms.** Most forms come from the client's ISM Safety
+  Management System, which differs per company. They are collected at
+  onboarding and entered as templates; the built-in starter library
+  (`starter-library.ts`) covers the common ones so the hub works on day one.
+- **Templates are versioned.** SMS forms are controlled documents (ISM Code 11).
+  Changing a form makes a new version with a reason and an approver. A record
+  keeps the version it was filled on, so it always prints as it was.
+- **Vessel forms are filled on board only.** Office roles review them; they
+  cannot start them. This replaces office portals that let staff fill ship
+  reports in the ship's name.
+- **MARPOL record books are not kept here as the official book.** MEPC.312(74)
+  requires flag approval for electronic record books. The hub holds supporting
+  records such as the garbage handover receipt.
+
+## Tables (migration `100_forms.sql`)
+
+| Table | Holds |
+|---|---|
+| `form_templates` | The client's catalogue: department, vessel or office side, category, code (the TYPE in reference numbers), title, legal basis |
+| `form_template_versions` | Fields, who may fill, review chain. Never changed once written |
+| `form_records` | Each saved form: values, status, which role it waits on |
+| `form_record_events` | The history thread: created, submitted, accepted, returned, closed, commented, forwarded, raised, voided. Append-only |
+| `form_record_participants` | People a record was forwarded to |
+
+## Routes
+
+| Method | Path | Who |
+|---|---|---|
+| GET | /api/v2/forms/templates[?side&departmentCode&category&startable=true&search] | signed in |
+| GET | /api/v2/forms/templates/:id, /:id/versions | signed in |
+| POST | /api/v2/forms/templates | DPA, QHSE manager, client admin |
+| POST | /api/v2/forms/templates/:id/versions | same, with a reason |
+| PATCH | /api/v2/forms/templates/:id | same, with a reason (rename, retire) |
+| GET, POST | /api/v2/forms/starter-library, /install | read: signed in; install: as above |
+| GET | /api/v2/forms/records[?side&departmentCode&category&templateId&status&vesselId&from&to&search&waitingOnMe&mine] | what the user may see |
+| POST | /api/v2/forms/records | roles in the version's `filledBy` |
+| PATCH | /api/v2/forms/records/:id | author, draft or returned |
+| POST | /api/v2/forms/records/:id/submit | author |
+| POST | /api/v2/forms/records/:id/accept, /return | the role it waits on |
+| POST | /api/v2/forms/records/:id/forward, /comments | anyone who can see it |
+| POST | /api/v2/forms/records/:id/void | author (unsent), DPA, QHSE manager, admin |
+| GET | /api/v2/forms/records/:id | record, its form layout, history, records raised from it |
+
+Who sees which record is written out at the top of `access.ts`.
+
+## Depends on
+
+- Core: identity, `visibleVesselIds`, `nextReference`, `recordAudit`.
+- Shipboard users' vessel comes from `app_visible_vessel_ids` today; it will come
+  from their crew contract when the crew module lands.
+- Threads, work items and approvals (January) attach by
+  `entityType = 'form_record'`.
+
+## Test
+
+`npm test` runs `test/forms.test.ts` against a real PostgreSQL.

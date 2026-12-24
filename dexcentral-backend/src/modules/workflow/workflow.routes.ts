@@ -6,7 +6,7 @@
  *   GET  /api/v2/workflow-records               records I may see (?workflow=GFT&status=open)
  *   GET  /api/v2/workflow-records/:id           one record with its full history and my next actions
  *   POST /api/v2/workflow-records/:id/actions   { action, note?, values?, evidence? }
- *   GET  /api/v2/inbox                          waiting for me, and raised by me and still open
+ *   GET  /api/v2/inbox                          waiting for me (workflows and forms), and raised by me and still open
  *   GET  /api/v2/admin/approval-rules           the client's limits (client admin, Risk & Compliance)
  *   PUT  /api/v2/admin/approval-rules/:key      set a limit and approver (client admin)
  *
@@ -28,6 +28,7 @@ import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.routes.js';
+import { formsWaitingFor } from '../forms/review.js';
 import {
   actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
   type ApprovalRule, type Ctx, type Owner, type WorkflowDef,
@@ -361,10 +362,16 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
         `${SELECT} where w.status = 'open' and w.raised_by = $1 and w.owner_user_id is distinct from $1
           order by w.updated_at desc limit 200`, [who.userId]);
       const waiting = mine.rows.map(toRecord);
+      // Forms hub records waiting on this user, so each portal needs one inbox call.
+      const waitingForms = await formsWaitingFor(tx, who);
       return {
         waitingForMe: waiting,
+        waitingForms,
         raisedByMe: raised.rows.map(toRecord),
-        counts: { waiting: waiting.length, overdue: waiting.filter((r) => r.overdue).length },
+        counts: {
+          waiting: waiting.length + waitingForms.length,
+          overdue: waiting.filter((r) => r.overdue).length + waitingForms.filter((f) => f.overdue).length,
+        },
       };
     });
   });

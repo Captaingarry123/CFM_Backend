@@ -13,6 +13,7 @@ import { parse } from '../../shared/validation.js';
 import { listAudit } from './audit.service.js';
 import { assertContractAuditVisible } from '../contracts/contracts.routes.js';
 import { assertWorkflowAuditVisible } from '../workflow/workflow.routes.js';
+import { assertFormAuditVisible } from '../forms/access.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -41,6 +42,8 @@ export function registerAuditRoutes(app: FastifyInstance, db: Db): void {
         if (!who.isClientAdmin && !who.readsAllDepartments && who.roleKey !== 'md-director') throw forbidden();
       } else if (q.entityType === 'approval_rule') {
         if (!who.isClientAdmin && !who.readsAllDepartments) throw forbidden();
+      } else if (q.entityType === 'form_record' || q.entityType === 'form_template') {
+        await assertFormAuditVisible(tx, who, q.entityType, q.entityId);
       } else {
         throw forbidden('History for this kind of record is not available');
       }
