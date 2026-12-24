@@ -24,6 +24,7 @@ export function fromPgError(err: unknown): HttpError | null {
     return conflict('This record already exists');
   }
   if (e?.code === '23P01') {
+    if (e.constraint === 'one_vessel_at_a_time') return conflict('This person is already signed on to a vessel for these dates');
     if (e.constraint === 'one_primary_owner_per_vessel_area') return conflict('This vessel already has an owner in this area for these dates');
     if (e.constraint === 'one_cover_per_vessel_area') return conflict('This vessel already has cover in this area for these dates');
     return conflict('Overlapping dates');

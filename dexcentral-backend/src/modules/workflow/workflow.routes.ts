@@ -110,9 +110,20 @@ const SELECT = `select w.*, u.full_name as raised_by_name, v.name as vessel_name
   left join vessels v on v.id = w.vessel_id
   left join roles ro on ro.key = w.owner_role`;
 
+/**
+ * A role-owned step on a vessel goes only to role holders who may see that vessel:
+ * fleet roles see all, portfolio roles their vessels (and records with no vessel),
+ * shipboard roles only the vessel they are on board now. Without this every Master
+ * would get every ship's items.
+ */
+const vesselOk = (user: string, role: string) => `(case (select scope from roles where key = ${role})
+  when 'fleet' then true
+  when 'own_vessel' then w.vessel_id in (select app_visible_vessel_ids(${user}))
+  else (w.vessel_id is null or w.vessel_id in (select app_visible_vessel_ids(${user}))) end)`;
+
 /** Records the user may see, as a SQL condition on alias w with the user id as $1 and role as $2. */
 const VISIBLE_SQL = `(w.raised_by = $1 or w.owner_user_id = $1
-  or (w.status = 'open' and w.owner_role = $2 and w.owner_user_id is null)
+  or (w.status = 'open' and w.owner_role = $2 and w.owner_user_id is null and ${vesselOk('$1', '$2')})
   or exists (select 1 from workflow_events e where e.record_id = w.id and e.by_user = $1))`;
 
 function seesAll(who: RequestIdentity) {
@@ -133,6 +144,10 @@ async function refusalFor(tx: Tx, who: RequestIdentity, r: Record<string, any>):
   const def = WORKFLOWS[r.workflow]!;
   const mineByName = r.owner_user_id === who.userId;
   if (r.owner_user_id ? !mineByName : r.owner_role !== who.roleKey) return 'This step is not yours';
+  if (!r.owner_user_id) {
+    const ok = await tx.query(`select ${vesselOk('$1', '$2')} as ok from workflow_records w where w.id = $3`, [who.userId, who.roleKey, r.id]);
+    if (!ok.rows[0]?.ok) return 'This step is for the people responsible for that vessel';
+  }
   // A step given back to the raiser by name is theirs; any other step is never decided by the raiser.
   if (r.raised_by === who.userId && def.ownRequest && !mineByName) return 'You cannot decide on your own request or declaration';
   if (!mineByName && (r.excluded_deciders as string[]).includes(who.userId)) return 'You manage this party, so someone else must decide';
@@ -356,7 +371,8 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       const mine = await tx.query(
         `${SELECT} where w.status = 'open'
-            and (w.owner_user_id = $2 or (w.owner_user_id is null and w.owner_role = $1 and not ($2 = any(w.excluded_deciders))))
+            and (w.owner_user_id = $2 or (w.owner_user_id is null and w.owner_role = $1 and not ($2 = any(w.excluded_deciders))
+                 and ${vesselOk('$2', '$1')}))
           order by w.due_at nulls last, w.created_at limit 200`, [who.roleKey, who.userId]);
       const raised = await tx.query(
         `${SELECT} where w.status = 'open' and w.raised_by = $1 and w.owner_user_id is distinct from $1
