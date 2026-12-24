@@ -22,6 +22,7 @@ import { withContext } from '../../db/context.js';
 import type { Db, Tx } from '../../db/pool.js';
 import { badRequest, conflict, forbidden, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
+import { deviceTimeOf, type DeviceTime } from '../../shared/device-time.js';
 import { isoDateTime, pageQuery, parse, reason, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
@@ -35,7 +36,7 @@ const comment = z.string().trim().min(2).max(4000);
 
 const SELECT = `
   select r.id, r.reference, r.status, r."values", r.waiting_step, r.waiting_role, r.vessel_id, r.raised_from_record_id,
-         r.created_at, r.created_by, r.created_role, r.updated_at, r.submitted_at, r.closed_at, r.void_reason,
+         r.created_at, r.created_by, r.created_role, r.updated_at, r.submitted_at, r.closed_at, r.void_reason, r.filled_at, r.clock_suspect,
          t.id as template_id, t.code, t.title, t.side, t.department_code, t.category,
          v.id as version_id, v.version, v.fields, v.review_chain,
          ves.name as vessel_name, ves.code as vessel_code,
@@ -59,6 +60,7 @@ function toRecord(r: Record<string, any>) {
     createdBy: { id: r.created_by, name: r.created_by_name, roleKey: r.created_role },
     createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
     submittedAt: r.submitted_at?.toISOString() ?? null, closedAt: r.closed_at?.toISOString() ?? null, voidReason: r.void_reason,
+    filledAt: r.filled_at?.toISOString() ?? null, clockSuspect: r.clock_suspect as boolean,
   };
 }
 type FormRecord = ReturnType<typeof toRecord> & { fields: FieldDef[] };
@@ -78,18 +80,28 @@ export function nextStep(chain: string[], from: number, authorRole: string): num
   return -1;
 }
 
-async function addEvent(tx: Tx, who: RequestIdentity, recordId: string, action: string,
+/** The caller, plus the device clock when the write came from the offline outbox. */
+type Actor = RequestIdentity & { device: DeviceTime | null; deviceTime: string | null };
+function actor(req: { identity(): RequestIdentity } & Parameters<typeof deviceTimeOf>[0]): Actor {
+  const device = deviceTimeOf(req);
+  return { ...req.identity(), device, deviceTime: device?.at ?? null };
+}
+
+async function addEvent(tx: Tx, who: Actor, recordId: string, action: string,
   extra: { comment?: string | null; toUserId?: string; linkedRecordId?: string } = {}) {
   await tx.query(
-    `insert into form_record_events (client_id, record_id, actor_user_id, actor_role, action, comment, to_user_id, linked_record_id)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [who.clientId, recordId, who.userId, who.roleKey, action, extra.comment ?? null, extra.toUserId ?? null, extra.linkedRecordId ?? null],
+    `insert into form_record_events
+       (client_id, record_id, actor_user_id, actor_role, action, comment, to_user_id, linked_record_id, device_time, device_ahead_seconds)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [who.clientId, recordId, who.userId, who.roleKey, action, extra.comment ?? null, extra.toUserId ?? null,
+      extra.linkedRecordId ?? null, who.deviceTime, who.device?.aheadSeconds ?? null],
   );
+  if (who.device?.aheadSeconds) await tx.query('update form_records set clock_suspect = true where id = $1', [recordId]);
 }
 
 async function loadHistory(tx: Tx, recordId: string) {
   const { rows } = await tx.query(
-    `select e.id::text, e.occurred_at, e.action, e.comment, e.actor_role, ro.name as actor_role_name,
+    `select e.id::text, e.occurred_at, e.device_time, e.device_ahead_seconds, e.action, e.comment, e.actor_role, ro.name as actor_role_name,
             u.full_name as actor_name, tu.full_name as to_name, e.linked_record_id, lr.reference as linked_reference
        from form_record_events e
        join users u on u.id = e.actor_user_id
@@ -99,16 +111,16 @@ async function loadHistory(tx: Tx, recordId: string) {
       where e.record_id = $1 order by e.id`, [recordId],
   );
   return rows.map((e) => ({
-    id: e.id, at: e.occurred_at.toISOString(), action: e.action, comment: e.comment,
+    id: e.id, at: e.occurred_at.toISOString(), deviceAt: e.device_time?.toISOString() ?? null, deviceAheadSeconds: e.device_ahead_seconds, action: e.action, comment: e.comment,
     by: { name: e.actor_name, roleKey: e.actor_role, roleName: e.actor_role_name },
     forwardedTo: e.to_name, linkedRecord: e.linked_record_id ? { id: e.linked_record_id, reference: e.linked_reference } : null,
   }));
 }
 
-function audit(tx: Tx, who: RequestIdentity, rec: FormRecord, action: string, before: unknown, after: unknown, why?: string | null) {
+function audit(tx: Tx, who: Actor, rec: FormRecord, action: string, before: unknown, after: unknown, why?: string | null) {
   return recordAudit(tx, who, {
     entityType: 'form_record', entityId: rec.id, entityRef: rec.reference, action, reason: why ?? null,
-    before: before === undefined ? undefined : before, after,
+    before: before === undefined ? undefined : before, after, deviceTime: who.deviceTime,
   });
 }
 
@@ -117,12 +129,23 @@ const strip = (r: FormRecord) => { const { fields: _f, ...rest } = r; return res
 export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
   /** Start a form. Saved as a draft; nothing is sent until it is submitted. */
   app.post('/api/v2/forms/records', async (req, reply) => {
-    const who = req.identity();
+    const who = actor(req);
     const body = parse(z.object({
+      /** Made on the device when filled offline, so a repeated send finds the same record. */
+      id: uuid.optional(),
       templateId: uuid, vesselId: uuid.optional(), values, raisedFromRecordId: uuid.optional(),
     }), req.body);
+    let replayed = false;
     const created = await withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
+      if (body.id) {
+        const prior = await tx.query<{ created_by: string }>('select created_by from form_records where id = $1', [body.id]);
+        if (prior.rows[0]) {
+          if (prior.rows[0].created_by !== who.userId) throw conflict('A form with this id already exists');
+          replayed = true;
+          return strip(await loadVisible(tx, viewer, body.id));
+        }
+      }
       const { rows } = await tx.query(
         `select t.id, t.side, t.status, t.title, v.id as version_id, v.fields, v.filled_by
            from form_templates t
@@ -141,25 +164,30 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkValues(t.fields, body.values, false);
       const source = body.raisedFromRecordId ? await loadVisible(tx, viewer, body.raisedFromRecordId) : null;
 
+      // on conflict: the same id sent twice at once, or an id another client already holds (not visible here).
       const ins = await tx.query<{ id: string }>(
-        `insert into form_records (client_id, template_id, template_version_id, vessel_id, "values", raised_from_record_id, created_by, created_role)
-         values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-        [who.clientId, t.id, t.version_id, body.vesselId ?? null, JSON.stringify(body.values), source?.id ?? null, who.userId, who.roleKey],
+        `insert into form_records (id, client_id, template_id, template_version_id, vessel_id, "values", raised_from_record_id,
+                                   created_by, created_role, filled_at)
+         values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now()))
+         on conflict (id) do nothing returning id`,
+        [body.id ?? null, who.clientId, t.id, t.version_id, body.vesselId ?? null, JSON.stringify(body.values), source?.id ?? null,
+          who.userId, who.roleKey, who.deviceTime],
       );
-      const id = ins.rows[0]!.id;
+      if (!ins.rows[0]) throw conflict('A form with this id already exists');
+      const id = ins.rows[0].id;
       await addEvent(tx, who, id, 'created', { linkedRecordId: source?.id });
       if (source) await addEvent(tx, who, source.id, 'raised', { linkedRecordId: id });
       const rec = await loadVisible(tx, viewer, id);
       await audit(tx, who, rec, 'create', undefined, strip(rec));
       return strip(rec);
     });
-    reply.code(201);
+    reply.code(replayed ? 200 : 201);
     return created;
   });
 
   /** Save changes to a draft or a returned record. Only its author. */
   app.patch('/api/v2/forms/records/:id', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ values }), req.body);
     return withContext(db, who, async (tx) => {
@@ -168,7 +196,9 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       if (before.createdBy.id !== who.userId) throw forbidden('Only the author can edit this form');
       if (!['draft', 'returned'].includes(before.status)) throw conflict('Only a draft or a returned form can be edited');
       checkValues(before.fields, body.values, false);
-      await tx.query(`update form_records set "values" = $2, updated_at = now() where id = $1`, [id, JSON.stringify(body.values)]);
+      await tx.query(`update form_records set "values" = $2, filled_at = coalesce($3::timestamptz, now()),
+           clock_suspect = clock_suspect or $4, updated_at = now() where id = $1`,
+        [id, JSON.stringify(body.values), who.deviceTime, Boolean(who.device?.aheadSeconds)]);
       const after = await loadVisible(tx, viewer, id);
       await audit(tx, who, after, 'update', { values: before.values }, { values: after.values });
       return strip(after);
@@ -177,7 +207,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** Submit (or resubmit after a return). Gives the record its reference number on first submit. */
   app.post('/api/v2/forms/records/:id/submit', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ comment: comment.optional() }), req.body ?? {});
     return withContext(db, who, async (tx) => {
@@ -197,14 +227,15 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       if (step === -1) {
         await tx.query(
           `update form_records set reference = $2, status = 'closed', waiting_step = null, waiting_role = null,
-             submitted_at = coalesce(submitted_at, now()), closed_at = now(), closed_by = $3, updated_at = now() where id = $1`,
-          [id, reference, who.userId],
+             submitted_at = coalesce(submitted_at, now()), closed_at = now(), closed_by = $3,
+             filled_at = coalesce($4::timestamptz, now()), updated_at = now() where id = $1`,
+          [id, reference, who.userId, who.deviceTime],
         );
       } else {
         await tx.query(
           `update form_records set reference = $2, status = 'submitted', waiting_step = $3, waiting_role = $4,
-             submitted_at = coalesce(submitted_at, now()), updated_at = now() where id = $1`,
-          [id, reference, step, rec.reviewChain[step]],
+             submitted_at = coalesce(submitted_at, now()), filled_at = coalesce($5::timestamptz, now()), updated_at = now() where id = $1`,
+          [id, reference, step, rec.reviewChain[step], who.deviceTime],
         );
       }
       await addEvent(tx, who, id, 'submitted', { comment: body.comment });
@@ -217,7 +248,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** The reviewer whose turn it is accepts: on to the next step, or closed after the last one. */
   app.post('/api/v2/forms/records/:id/accept', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ comment: comment.optional() }), req.body ?? {});
     return withContext(db, who, async (tx) => {
@@ -249,7 +280,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** The reviewer whose turn it is sends it back to the author, with a comment saying why. */
   app.post('/api/v2/forms/records/:id/return', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ comment }), req.body);
     return withContext(db, who, async (tx) => {
@@ -268,7 +299,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** Colleagues to forward to: active users of the client, by name or role, with only name and role shown. */
   app.get('/api/v2/forms/colleagues', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const q = parse(z.object({ search: z.string().trim().min(2).max(100) }), req.query);
     return withContext(db, who, async (tx) => {
       const { rows } = await tx.query(
@@ -282,7 +313,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** Forward to a colleague: they can read the record and its history from now on. */
   app.post('/api/v2/forms/records/:id/forward', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ userId: uuid, note: comment }), req.body);
     return withContext(db, who, async (tx) => {
@@ -302,7 +333,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** A comment on the record's history thread, by anyone who can see it. */
   app.post('/api/v2/forms/records/:id/comments', async (req, reply) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ comment }), req.body);
     const result = await withContext(db, who, async (tx) => {
@@ -318,7 +349,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** Cancel a record that should not exist. Kept, marked void, with the reason. */
   app.post('/api/v2/forms/records/:id/void', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ reason }), req.body);
     return withContext(db, who, async (tx) => {
@@ -339,7 +370,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
 
   /** One record with its form layout and its full history from opening to closing. */
   app.get('/api/v2/forms/records/:id', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
@@ -364,7 +395,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
    * "waiting on me" for the inbox and dashboard.
    */
   app.get('/api/v2/forms/records', async (req) => {
-    const who = req.identity();
+    const who = actor(req);
     const q = parse(pageQuery.extend({
       side: z.enum(['vessel', 'office']).optional(),
       departmentCode: z.string().regex(/^[A-Z]{3}$/).optional(),
