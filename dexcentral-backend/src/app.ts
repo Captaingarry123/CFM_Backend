@@ -24,6 +24,7 @@ import { registerTeamRoutes } from './modules/admin/teams.js';
 import { registerContractRoutes } from './modules/contracts/contracts.routes.js';
 import { registerWorkflowRoutes } from './modules/workflow/workflow.routes.js';
 import { registerRiskRoutes } from './modules/risk/risk.routes.js';
+import { registerCrewServiceRoutes } from './modules/crew/service.routes.js';
 import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
 import { registerFormTemplateRoutes } from './modules/forms/templates.routes.js';
 import { registerFormRecordRoutes } from './modules/forms/records.routes.js';
@@ -141,6 +142,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerContractRoutes(app, opts.db);
   registerWorkflowRoutes(app, opts.db);
   registerRiskRoutes(app, opts.db);
+  registerCrewServiceRoutes(app, opts.db);
   registerFormTemplateRoutes(app, opts.db);
   registerFormRecordRoutes(app, opts.db);
 
