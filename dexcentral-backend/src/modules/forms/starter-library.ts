@@ -13,7 +13,7 @@
  * electronic record book needs flag approval. The garbage handover receipt is a
  * supporting record the ship keeps alongside the Garbage Record Book.
  *
- * First 10 of the 40 in the plan; the rest follow once Ganesh confirms the list.
+ * First 11 of the 40 in the plan; the rest follow once Ganesh confirms the list.
  */
 import type { FieldDef } from './fields.js';
 
@@ -46,6 +46,10 @@ const LOCATIONS = [
   'Steering gear room', 'Accommodation', 'Galley', 'Gangway / ladder', 'Enclosed space', 'Alongside / quay',
 ];
 const VOYAGE_PHASES = ['At sea', 'Port, alongside', 'Port, at anchor', 'Manoeuvring / pilotage', 'Cargo operations', 'Bunkering', 'Dry dock'];
+
+const INCIDENT_TYPES = [
+  'Personal injury', 'Fire / explosion', 'Pollution', 'Collision', 'Grounding', 'Contact / allision', 'Machinery failure', 'Cargo damage', 'Security', 'Other',
+];
 
 /** MARPOL Annex V garbage categories, as listed in the Garbage Record Book. */
 const GARBAGE_CATEGORIES = [
@@ -126,7 +130,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       f('position', 'Port or position', 'text', { section: '1. Event' }),
       req('type', 'Type', 'select', {
         section: '2. Classification',
-        options: ['Personal injury', 'Fire / explosion', 'Pollution', 'Collision', 'Grounding', 'Contact / allision', 'Machinery failure', 'Cargo damage', 'Security', 'Other'],
+        options: INCIDENT_TYPES,
       }),
       req('description', 'What happened', 'textarea', { section: '2. Classification' }),
       req('injuries', 'Anyone injured', 'yesno', { section: '3. Consequences' }),
@@ -142,6 +146,28 @@ export const STARTER_LIBRARY: StarterForm[] = [
     ],
     filledBy: ['master', 'chief-officer', 'chief-engineer'],
     reviewChain: ['master', 'safety-manager', 'dpa'],
+  },
+  {
+    // For what the office hears first, e.g. from a port state officer. Same register as the ship's report (incidents.ts).
+    key: 'incident-report-office', side: 'office', departmentCode: 'QHS', category: 'Safety', code: 'INC',
+    title: 'Incident / near-miss report from the office', basis: 'sms', legalReference: 'ISM Code 9',
+    fields: [
+      req('occurredAt', 'Date and time (UTC)', 'datetime', { section: '1. Event' }),
+      req('location', 'Location on board', 'select', { section: '1. Event', options: LOCATIONS }),
+      req('type', 'Type', 'select', { section: '1. Event', options: ['Near miss', ...INCIDENT_TYPES] }),
+      req('severity', 'Severity', 'select', {
+        section: '1. Event',
+        options: ['Low (first aid, minor damage)', 'Medium (near miss, restricted work)', 'High (lost time injury, hull damage)', 'Critical (pollution, major equipment failure)'],
+      }),
+      req('title', 'Short title', 'text', { section: '2. What happened' }),
+      req('description', 'What happened', 'textarea', { section: '2. What happened' }),
+      req('immediateAction', 'Immediate action taken', 'textarea', { section: '2. What happened' }),
+      req('injuries', 'Anyone injured', 'yesno', { section: '3. Consequences' }),
+      req('pollution', 'Any pollution', 'yesno', { section: '3. Consequences' }),
+      f('investigator', 'Suggested investigator', 'text', { section: '3. Consequences' }),
+    ],
+    filledBy: ['qhse-manager', 'vetting-coordinator', 'psc-coordinator', 'env-compliance-officer'],
+    reviewChain: ['safety-manager', 'dpa'],
   },
   {
     key: 'drill-report', side: 'vessel', departmentCode: 'VSL', category: 'Safety', code: 'DRL',

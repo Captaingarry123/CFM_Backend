@@ -28,6 +28,7 @@ import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { canStart, loadViewer, requireTemplateOwner, visibleRecordsSql, type Viewer } from './access.js';
 import { checkValues, type FieldDef } from './fields.js';
+import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, lockIncidents } from './incidents.js';
 import { reviewRefusal } from './review.js';
 
 const STATUSES = ['draft', 'submitted', 'under_review', 'returned', 'closed', 'void'] as const;
@@ -37,7 +38,7 @@ const comment = z.string().trim().min(2).max(4000);
 const SELECT = `
   select r.id, r.reference, r.status, r."values", r.waiting_step, r.waiting_role, r.vessel_id, r.raised_from_record_id,
          r.created_at, r.created_by, r.created_role, r.updated_at, r.submitted_at, r.closed_at, r.void_reason, r.filled_at, r.clock_suspect,
-         t.id as template_id, t.code, t.title, t.side, t.department_code, t.category,
+         t.id as template_id, t.starter_key, t.code, t.title, t.side, t.department_code, t.category,
          v.id as version_id, v.version, v.fields, v.review_chain,
          ves.name as vessel_name, ves.code as vessel_code,
          cu.full_name as created_by_name, cr.name as waiting_role_name
@@ -51,7 +52,7 @@ const SELECT = `
 function toRecord(r: Record<string, any>) {
   return {
     id: r.id, reference: r.reference, status: r.status, values: r.values,
-    template: { id: r.template_id, code: r.code, title: r.title, side: r.side, departmentCode: r.department_code, category: r.category },
+    template: { id: r.template_id, code: r.code, starterKey: r.starter_key as string | null, title: r.title, side: r.side, departmentCode: r.department_code, category: r.category },
     templateVersion: { id: r.version_id, number: r.version },
     vessel: r.vessel_id ? { id: r.vessel_id, name: r.vessel_name, code: r.vessel_code } : null,
     waitingOn: r.waiting_role ? { roleKey: r.waiting_role, roleName: r.waiting_role_name, step: r.waiting_step + 1, of: r.review_chain.length } : null,
@@ -80,6 +81,13 @@ export function nextStep(chain: string[], from: number, authorRole: string): num
   return -1;
 }
 
+/** The next review step. Incident reports also pass over positions that nobody holds (incidents.ts). */
+async function stepAfter(tx: Tx, rec: FormRecord, from: number): Promise<{ step: number; skipped: string[] }> {
+  const step = nextStep(rec.reviewChain, from, rec.createdBy.roleKey);
+  if (step === -1 || !isIncidentForm(rec.template.starterKey)) return { step, skipped: [] };
+  return firstHeldStep(tx, rec.reviewChain, step, rec.createdBy.roleKey);
+}
+
 /** The caller, plus the device clock when the write came from the offline outbox. */
 type Actor = RequestIdentity & { device: DeviceTime | null; deviceTime: string | null };
 function actor(req: { identity(): RequestIdentity } & Parameters<typeof deviceTimeOf>[0]): Actor {
@@ -97,6 +105,10 @@ async function addEvent(tx: Tx, who: Actor, recordId: string, action: string,
       extra.linkedRecordId ?? null, who.deviceTime, who.device?.aheadSeconds ?? null],
   );
   if (who.device?.aheadSeconds) await tx.query('update form_records set clock_suspect = true where id = $1', [recordId]);
+}
+
+async function noteSkipped(tx: Tx, who: Actor, recordId: string, skipped: string[]) {
+  if (skipped.length) await addEvent(tx, who, recordId, 'commented', { comment: `Nobody holds this position, so it was passed over: ${skipped.join(', ')}` });
 }
 
 async function loadHistory(tx: Tx, recordId: string) {
@@ -147,7 +159,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         }
       }
       const { rows } = await tx.query(
-        `select t.id, t.side, t.status, t.title, v.id as version_id, v.fields, v.filled_by
+        `select t.id, t.side, t.status, t.title, t.starter_key, v.id as version_id, v.fields, v.filled_by
            from form_templates t
            join lateral (select * from form_template_versions x where x.template_id = t.id order by x.version desc limit 1) v on true
           where t.id = $1`, [body.templateId],
@@ -160,6 +172,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         if (who.scope !== 'own_vessel') throw forbidden('Vessel forms are filled on board');
         if (!body.vesselId) throw badRequest('Choose the vessel');
       }
+      if (isIncidentForm(t.starter_key) && !body.vesselId) throw badRequest('Choose the vessel');
       if (body.vesselId && viewer.vessels && !viewer.vessels.includes(body.vesselId)) throw forbidden('You do not work on this vessel');
       checkValues(t.fields, body.values, false);
       const source = body.raisedFromRecordId ? await loadVisible(tx, viewer, body.raisedFromRecordId) : null;
@@ -209,13 +222,21 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
   app.post('/api/v2/forms/records/:id/submit', async (req) => {
     const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
-    const body = parse(z.object({ comment: comment.optional() }), req.body ?? {});
+    const body = parse(z.object({ comment: comment.optional(), differentFrom: differentFromSchema.optional() }), req.body ?? {});
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
-      const rec = await loadVisible(tx, viewer, id);
+      let rec = await loadVisible(tx, viewer, id);
       if (rec.createdBy.id !== who.userId) throw forbidden('Only the author can submit this form');
+      const isIncident = isIncidentForm(rec.template.starterKey);
+      if (isIncident) {
+        await lockIncidents(tx, rec.vessel!.id);
+        rec = await loadVisible(tx, viewer, id); // it may have been sent while this one waited
+      }
       if (!['draft', 'returned'].includes(rec.status)) throw conflict('This form has already been submitted');
       checkValues(rec.fields, rec.values as Record<string, unknown>, true);
+      const notRepeated = isIncident
+        ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
+        : null;
 
       let reference = rec.reference;
       if (!reference) {
@@ -223,7 +244,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
           ? await nextReference(tx, who.clientId, { kind: 'vessel', vesselCode: rec.vessel!.code, rank: viewer.rankCode ?? 'XX', type: rec.template.code })
           : await nextReference(tx, who.clientId, { kind: 'shore', department: rec.template.departmentCode, type: rec.template.code });
       }
-      const step = nextStep(rec.reviewChain, -1, rec.createdBy.roleKey);
+      const { step, skipped } = await stepAfter(tx, rec, -1);
       if (step === -1) {
         await tx.query(
           `update form_records set reference = $2, status = 'closed', waiting_step = null, waiting_role = null,
@@ -238,10 +259,11 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
           [id, reference, step, rec.reviewChain[step], who.deviceTime],
         );
       }
-      await addEvent(tx, who, id, 'submitted', { comment: body.comment });
+      await addEvent(tx, who, id, 'submitted', { comment: [body.comment, notRepeated].filter(Boolean).join('\n') || null });
+      await noteSkipped(tx, who, id, skipped);
       if (step === -1) await addEvent(tx, who, id, 'closed', { comment: 'No review needed for this form' });
       const after = await loadVisible(tx, viewer, id);
-      await audit(tx, who, after, 'submit', { status: rec.status }, { status: after.status, reference, waitingOn: after.waitingOn });
+      await audit(tx, who, after, 'submit', { status: rec.status }, { status: after.status, reference, waitingOn: after.waitingOn, ...(notRepeated ? { differentFrom: body.differentFrom } : {}) });
       return strip(after);
     });
   });
@@ -256,7 +278,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       const rec = await loadVisible(tx, viewer, id);
       const refusal = await reviewRefusal(tx, who, rec);
       if (refusal) throw forbidden(refusal);
-      const step = nextStep(rec.reviewChain, rec.waitingOn!.step - 1, rec.createdBy.roleKey);
+      const { step, skipped } = await stepAfter(tx, rec, rec.waitingOn!.step - 1);
       if (step === -1) {
         await tx.query(
           `update form_records set status = 'closed', waiting_step = null, waiting_role = null, closed_at = now(), closed_by = $2,
@@ -269,6 +291,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
           [id, step, rec.reviewChain[step]],
         );
         await addEvent(tx, who, id, 'accepted', { comment: body.comment });
+        await noteSkipped(tx, who, id, skipped);
       }
       const after = await loadVisible(tx, viewer, id).catch(() => null);
       const result = after ?? { ...strip(rec), status: step === -1 ? 'closed' : 'under_review' };
@@ -407,6 +430,9 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       to: isoDateTime.optional(),
       waitingOnMe: z.enum(['true', 'false']).optional(),
       mine: z.enum(['true', 'false']).optional(),
+      /** Sent forms I wrote, took a step on or was sent, or that my position reviews. For the Live Inbox. */
+      involvesMe: z.enum(['true', 'false']).optional(),
+      open: z.enum(['true', 'false']).optional(),
     }), req.query);
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
@@ -424,6 +450,15 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       if (q.search) add('(r.reference ilike ? or t.title ilike ?)', `%${q.search}%`);
       if (q.waitingOnMe === 'true') add('r.waiting_role = ?', who.roleKey);
       if (q.mine === 'true') add('r.created_by = ?', who.userId);
+      if (q.involvesMe === 'true') {
+        add(`r.submitted_at is not null and (r.created_by = ?
+          or exists (select 1 from form_record_events e where e.record_id = r.id and e.actor_user_id = ?)
+          or exists (select 1 from form_record_participants fp where fp.record_id = r.id and fp.user_id = ?))`, who.userId);
+        const involved = where.pop()!;
+        params.push(who.roleKey);
+        where.push(`r.submitted_at is not null and (${involved} or $${params.length} = any(v.review_chain))`);
+      }
+      if (q.open) where.push(`${q.open === 'true' ? '' : 'not '}(r.status in ('submitted', 'under_review', 'returned'))`);
       const whereSql = `where ${where.join(' and ')}`;
       const total = await tx.query<{ n: string }>(
         `select count(*) as n from form_records r join form_templates t on t.id = r.template_id
