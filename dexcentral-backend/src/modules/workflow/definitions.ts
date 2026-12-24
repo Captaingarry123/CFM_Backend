@@ -18,6 +18,7 @@
  *   RRC  Recommendation          R2 or R3 recommends -> R1 decides
  *   TSK  Task                    assigner -> assignee acknowledges, does it -> assigner verifies
  *   ESC  Escalation              raiser -> senior person acknowledges, resolves -> raiser confirms
+ *   DRP, MAR, OFH                reporting to management, see management/workflows.ts
  *
  * Who may never decide (enforced in workflow.routes.ts, whatever the roles say):
  *   - the person who raised the record, when it is their own declaration or request
@@ -27,6 +28,8 @@
  *   - anyone named in excluded_deciders, e.g. the buyer who manages the vendor.
  */
 import { z } from 'zod';
+import { MANAGEMENT_WORKFLOWS } from '../management/workflows.js';
+import { currency, day, money, RAISER, REJECT, RETURN, reviseStep, text } from './parts.js';
 
 export const R1 = 'risk-compliance-manager';
 export const R2 = 'risk-analyst';
@@ -38,10 +41,12 @@ export interface Ctx {
   data: Record<string, any>;
   /** The client's approval rule for this workflow, if it has set one. */
   rule: ApprovalRule | null;
+  /** The position that owns the current step, when there is one. */
+  ownerRole?: string | null;
 }
 
-/** Who owns a step: a role key, the raiser, or the user id held in a data field. */
-export type Owner = string | { raiser: true } | { userFromData: string };
+/** Who owns a step: a role key, the raiser, the raiser's manager, or the user id held in a data field. */
+export type Owner = string | { raiser: true } | { managerOfRaiser: true } | { userFromData: string };
 
 export interface ActionDef {
   label: string;
@@ -56,6 +61,8 @@ export interface ActionDef {
   sets?: Record<string, unknown>;
   /** Only offered when this holds (e.g. "escalate" only for a breach). */
   when?: (c: Ctx) => boolean;
+  /** What is wrong with the answers together with the record's data, or null. */
+  check?: (c: Ctx) => string | null;
 }
 
 export interface StepDef {
@@ -89,24 +96,18 @@ export interface WorkflowDef {
   ownRequest?: boolean;
   /** data fields holding a user id that must never decide (e.g. who manages the vendor). */
   excludeFromData?: string[];
+  /** A step owned by a position nobody holds goes to the next position up (management/reporting-line.ts). */
+  skipVacant?: boolean;
+  /** Reference numbers start with the raiser's department. Default: RSK. */
+  refDepartment?: 'raiser';
+  /** The record is about a vessel the raiser must be responsible for. */
+  vessel?: 'required' | 'optional';
+  /** Positions that may read the record without owning a step, from the start or once it is done. */
+  readers?: { when: 'raised' | 'done'; roles: (c: Ctx) => string[] };
+  /** Rules that need to know who raises it. May complete the data; dedupeKey allows one open or done record. */
+  prepare?: (data: Record<string, any>, raiser: { id: string; role: string; scope: string }) =>
+    { data: Record<string, any>; dedupeKey?: string } | { error: string };
 }
-
-const text = (max: number) => z.string().trim().min(2).max(max);
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
-const money = z.number().nonnegative().max(100_000_000);
-const currency = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'Currency is a 3-letter code, e.g. USD');
-const RAISER = (): Owner => ({ raiser: true });
-
-/** Send back to the raiser, and the raiser's answers when it comes back. */
-const RETURN = (label = 'Return for more information'): ActionDef => ({ label, to: 'revise', needsNote: true });
-const REJECT: ActionDef = { label: 'Reject', to: 'rejected', outcome: 'rejected', needsNote: true };
-const reviseStep = (backTo: string, label = 'Answer and resubmit'): StepDef => ({
-  label: 'Returned to you', owner: RAISER, due: { days: 3 },
-  actions: {
-    resubmit: { label, to: backTo, needsNote: true },
-    withdraw: { label: 'Withdraw', to: 'rejected', outcome: 'withdrawn', needsNote: true },
-  },
-});
 
 /** A gift needs R1 (or the client's approver) unless the client has a limit and the value is within it. */
 export function giftNeedsApproval(c: Ctx): boolean {
@@ -328,6 +329,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
 
   RRP: {
     code: 'RRP', name: 'Monthly risk report', raisers: [R2],
+    readers: { when: 'done', roles: () => ['md-director'] },
     data: z.object({
       period: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM'),
       summary: z.string().trim().max(8000).optional(),
@@ -426,6 +428,8 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       },
     },
   },
+
+  ...MANAGEMENT_WORKFLOWS,
 };
 
 /** data fields whose user must be more senior than the raiser, checked when they are set. */
@@ -460,6 +464,8 @@ export function decideStep(def: WorkflowDef, step: string, action: string, c: Ct
   }
   const data = { ...c.data, ...answers, ...(a.sets ?? {}) };
   const merged: Ctx = { ...c, data };
+  const problem = a.check?.(merged);
+  if (problem) return { ok: false, status: 400, message: problem };
   const to = typeof a.to === 'function' ? a.to(merged) : a.to;
   const ended = to === 'done' || to === 'rejected' ? to : null;
   const outcome = ended ? (typeof a.outcome === 'function' ? a.outcome(merged) : (a.outcome ?? null)) : null;

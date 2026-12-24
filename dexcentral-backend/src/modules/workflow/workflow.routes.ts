@@ -11,7 +11,7 @@
  *   PUT  /api/v2/admin/approval-rules/:key      set a limit and approver (client admin)
  *
  * Who sees a record: the person who raised it, people who own its current step,
- * anyone who acted on it, Risk & Compliance (read-only everywhere) and client
+ * anyone who acted on it, positions the workflow names as readers, Risk & Compliance (read-only everywhere) and client
  * administrators. Anyone else gets 404, so ids can't be probed.
  *
  * Every create and action is written to workflow_events and to the audit trail in
@@ -23,12 +23,13 @@ import { withContext } from '../../db/context.js';
 import type { Db, Tx } from '../../db/pool.js';
 import { badRequest, forbidden, HttpError, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
-import { requireClientAdmin } from '../../shared/permissions.js';
+import { requireClientAdmin, visibleVesselIds } from '../../shared/permissions.js';
 import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.routes.js';
 import { formsWaitingFor } from '../forms/review.js';
+import { loadReportingLine } from '../management/reporting-line.js';
 import {
   actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
   type ApprovalRule, type Ctx, type Owner, type WorkflowDef,
@@ -73,8 +74,11 @@ async function assertShoreRole(tx: Tx, role: unknown) {
  * (e.g. a Compliance Officer declaring their own gift) goes one level up, to the role
  * it reports to, so nobody reviews their own declaration.
  */
-async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Person, data: Record<string, any>) {
+async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Person, data: Record<string, any>, vesselId: string | null) {
   if (typeof owner === 'object' && 'raiser' in owner) return { role: raiser.role, userId: raiser.id };
+  if (typeof owner === 'object' && 'managerOfRaiser' in owner) {
+    return someone((await loadReportingLine(tx, vesselId)).managerOf(raiser.role, raiser.id));
+  }
   if (typeof owner === 'object') {
     const p = await person(tx, data[owner.userFromData]);
     if (!p) throw badRequest('The person this goes to does not have an active login');
@@ -82,8 +86,14 @@ async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Pers
   }
   const { rows } = await tx.query<{ reports_to: string | null }>('select reports_to from roles where key = $1', [owner]);
   if (!rows[0]) throw badRequest(`Unknown role: ${owner}`);
-  if (def.ownRequest && owner === raiser.role && rows[0].reports_to) return { role: rows[0].reports_to, userId: null };
-  return { role: owner, userId: null };
+  const role = def.ownRequest && owner === raiser.role && rows[0].reports_to ? rows[0].reports_to : owner;
+  if (def.skipVacant) return someone((await loadReportingLine(tx, vesselId)).filled(role, raiser.id));
+  return { role, userId: null };
+}
+
+function someone<T>(destination: T | null): T {
+  if (!destination) throw badRequest('Nobody more senior has an active login to receive this; ask a client administrator');
+  return destination;
 }
 
 function toRecord(r: Record<string, any>) {
@@ -122,8 +132,9 @@ const vesselOk = (user: string, role: string) => `(case (select scope from roles
   else (w.vessel_id is null or w.vessel_id in (select app_visible_vessel_ids(${user}))) end)`;
 
 /** Records the user may see, as a SQL condition on alias w with the user id as $1 and role as $2. */
-const VISIBLE_SQL = `(w.raised_by = $1 or w.owner_user_id = $1
+export const VISIBLE_SQL = `(w.raised_by = $1 or w.owner_user_id = $1
   or (w.status = 'open' and w.owner_role = $2 and w.owner_user_id is null and ${vesselOk('$1', '$2')})
+  or ($2 = any(w.reader_roles) and ${vesselOk('$1', '$2')})
   or exists (select 1 from workflow_events e where e.record_id = w.id and e.by_user = $1))`;
 
 function seesAll(who: RequestIdentity) {
@@ -172,7 +183,7 @@ async function history(tx: Tx, id: string) {
 
 async function withDetail(tx: Tx, who: RequestIdentity, r: Record<string, any>) {
   const def = WORKFLOWS[r.workflow]!;
-  const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def) };
+  const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def), ownerRole: r.owner_role };
   const refusal = await refusalFor(tx, who, r);
   const ownsStep = r.status === 'open' && (r.owner_user_id ? r.owner_user_id === who.userId : r.owner_role === who.roleKey);
   return {
@@ -259,7 +270,10 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     const body = parse(createSchema, req.body);
     const def = defOf(body.workflow);
     if (def.raisers && !def.raisers.includes(who.roleKey)) throw forbidden(`Your role cannot raise a ${def.name}`);
-    const data = parse(def.data, body.data) as Record<string, any>;
+    const prepared = def.prepare?.(parse(def.data, body.data) as Record<string, any>, { id: who.userId, role: who.roleKey, scope: who.scope });
+    if (prepared && 'error' in prepared) throw badRequest(prepared.error);
+    const data = prepared?.data ?? (parse(def.data, body.data) as Record<string, any>);
+    if (def.vessel === 'required' && !body.vesselId) throw badRequest('Choose the vessel');
     const record = await withContext(db, who, async (tx) => {
       const raiser = (await person(tx, who.userId))!;
       if (def.code === 'RTA') await assertShoreRole(tx, data.ownerRole);
@@ -276,17 +290,21 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       if (body.vesselId) {
         const v = await tx.query('select 1 from vessels where id = $1', [body.vesselId]);
         if (!v.rowCount) throw badRequest('Vessel not found');
+        const mine = def.vessel ? await visibleVesselIds(tx, who) : null;
+        if (mine && !mine.includes(body.vesselId)) throw badRequest('Choose a vessel you are responsible for');
       }
       const ctx: Ctx = { data, rule: await ruleFor(tx, def) };
       const step = def.first(ctx);
-      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, data);
+      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, data, body.vesselId ?? null);
       const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);
       const excluded = [...(def.ownRequest ? [who.userId] : []), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
-      const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: 'RSK', type: def.code });
+      const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: def.refDepartment ? who.departmentCode : 'RSK', type: def.code });
       const { rows } = await tx.query(
-        `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, owner_user_id, due_at, excluded_deciders, data)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id`,
-        [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner.role, owner.userId, due, excluded, data]);
+        `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, owner_user_id, due_at, excluded_deciders, data,
+                                       reader_roles, dedupe_key)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id`,
+        [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner.role, owner.userId, due, excluded, data,
+          def.readers?.when === 'raised' ? def.readers.roles(ctx) : [], prepared?.dedupeKey ?? null]);
       const id = rows[0].id;
       await tx.query(
         `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers)
@@ -327,7 +345,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       const refusal = await refusalFor(tx, who, r);
       if (refusal) throw r.status !== 'open' ? new HttpError(409, refusal, 'conflict') : forbidden(refusal);
       const def = WORKFLOWS[r.workflow]!;
-      const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def) };
+      const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def), ownerRole: r.owner_role };
       const verdict = decideStep(def, r.step, body.action, ctx, { note: body.note, evidence: body.evidence, values: body.values });
       if (!verdict.ok) throw new HttpError(verdict.status, verdict.message, verdict.status === 409 ? 'conflict' : 'bad_request', verdict.details);
       const data = verdict.data;
@@ -340,7 +358,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
         const raiser = await person(tx, r.raised_by);
         if (!raiser) throw badRequest('The person who raised this no longer has an active login; ask a client administrator');
         const next = def.steps[verdict.to]!;
-        owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser, data);
+        owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser, data, r.vessel_id);
         due = dueAt(next.due, data, r.due_at);
       }
       // Side effects of a finished workflow, in the same transaction as the decision.
@@ -349,8 +367,9 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       }
       await tx.query(
         `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = $6,
-                due_at = $7, data = $8, updated_at = now() where id = $1`,
-        [id, verdict.ended ? r.step : verdict.to, verdict.ended ?? 'open', verdict.outcome, owner.role, owner.userId, due, data]);
+                due_at = $7, data = $8, reader_roles = coalesce($9, reader_roles), updated_at = now() where id = $1`,
+        [id, verdict.ended ? r.step : verdict.to, verdict.ended ?? 'open', verdict.outcome, owner.role, owner.userId, due, data,
+          verdict.ended === 'done' && def.readers?.when === 'done' ? def.readers.roles({ ...ctx, data }) : null]);
       await tx.query(
         `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, note, answers, evidence)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
