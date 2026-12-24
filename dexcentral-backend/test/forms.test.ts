@@ -17,8 +17,8 @@ const t: Record<string, string> = {};       // role -> token
 const ids: Record<string, string> = {};     // role -> user id
 const tpl: Record<string, string> = {};     // form code -> template id
 
-async function api(token: string, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) {
-  const res = await env.app.inject({ method, url, headers: as(token), payload: payload as any });
+async function api(token: string, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown, headers: Record<string, string> = {}) {
+  const res = await env.app.inject({ method, url, headers: { ...as(token), ...headers }, payload: payload as any });
   return { status: res.statusCode, body: res.json() };
 }
 
@@ -306,5 +306,51 @@ describe('separation of duties', () => {
     const done = await api(dpa2, 'POST', `/api/v2/forms/records/${rec.body.id}/accept`, {});
     expect(done.status).toBe(200);
     expect(done.body.status).toBe('closed');
+  });
+});
+
+describe('filled in offline on board', () => {
+  const offline = (at: string) => ({ 'x-device-time': at, 'idempotency-key': crypto.randomUUID() });
+
+  it('a repeated create with the same device id returns the same record, once', async () => {
+    const id = crypto.randomUUID();
+    const at = new Date(Date.now() - 3 * 86400_000).toISOString().replace('Z', '+00:00');
+    const body = { id, templateId: tpl.TBT, vesselId: vessel.id, values: {} };
+    const first = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', body, offline(at));
+    expect(first.status).toBe(201);
+    expect(first.body.id).toBe(id);
+    expect(first.body.filledAt).toBe(new Date(at).toISOString());
+    const again = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', body, offline(at));
+    expect(again.status).toBe(200);
+    expect(again.body.id).toBe(id);
+    const rec = await api(t['chief-officer']!, 'GET', `/api/v2/forms/records/${id}`);
+    expect(rec.body.history.filter((e: any) => e.action === 'created')).toHaveLength(1);
+    expect(rec.body.history[0].deviceAt).toBe(new Date(at).toISOString());
+    expect(Date.parse(rec.body.history[0].at)).toBeGreaterThan(Date.parse(at));
+  });
+
+  it('refuses an id that belongs to someone else, in this client or another', async () => {
+    const id = crypto.randomUUID();
+    await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', { id, templateId: tpl.TBT, vesselId: vessel.id, values: {} });
+    const other = await api(t['master']!, 'POST', '/api/v2/forms/records', { id, templateId: tpl.TBT, vesselId: vessel.id, values: {} });
+    expect(other.status).toBe(409);
+    // Client B cannot see the row, but still cannot take the id.
+    await api(adminB, 'POST', '/api/v2/forms/starter-library/install', {});
+    const ncrB = (await api(adminB, 'GET', '/api/v2/forms/templates?search=Non-conformity')).body.items[0];
+    const email = `supt.b.${Math.random().toString(36).slice(2, 8)}@example.com`;
+    await api(adminB, 'POST', '/api/v2/admin/users', {
+      email, fullName: 'Supt B', roleKey: 'safety-supt', temporaryPassword: PASSWORD, accessValidFrom: ago(1),
+    });
+    const suptB = (await login(env.app, email)).token!;
+    const cross = await api(suptB, 'POST', '/api/v2/forms/records', { id, templateId: ncrB.id, values: {} });
+    expect(cross.status).toBe(409);
+  });
+
+  it('refuses a device time in the future or without an offset', async () => {
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const res = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', { templateId: tpl.TBT, vesselId: vessel.id, values: {} }, { 'x-device-time': future });
+    expect(res.status).toBe(400);
+    const bare = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', { templateId: tpl.TBT, vesselId: vessel.id, values: {} }, { 'x-device-time': '2026-12-20T10:00:00' });
+    expect(bare.status).toBe(400);
   });
 });
