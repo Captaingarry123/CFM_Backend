@@ -1,0 +1,16 @@
+# One file per client. Contains no secrets.
+region              = "ap-south-1"
+client_account_id   = "111111111111"
+client_code         = "acme"
+environment         = "pilot"
+domain_name         = "acme.dexcentral.example"
+api_origin_domain   = "origin.acme.dexcentral.example"
+api_certificate_arn = "arn:aws:acm:ap-south-1:111111111111:certificate/CHANGE-ME"
+web_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/CHANGE-ME"
+api_image           = "222222222222.dkr.ecr.ap-south-1.amazonaws.com/dexcentral-backend@sha256:CHANGE-ME"
+alarm_email         = "oncall@dexcentral.example"
+
+# Production example for ~350 vessels:
+# environment = "production"
+# sizing = { db_instance_class = "db.r6g.large", db_allocated_storage_gb = 200, api_cpu = 1024, api_memory = 2048, api_min_tasks = 2, api_max_tasks = 8 }
+# backup_copy_region = "ap-southeast-1"
