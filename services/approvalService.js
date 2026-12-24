@@ -22,7 +22,7 @@ const Approval = require('../models/Approval');
 const CrewChange = require('../models/CrewChange');
 const Staff = require('../models/Staff');
 require('../models/CrewAssignment');
-require('../models/Expense');
+const Expense = require('../models/Expense');
 require('../models/Travel');
 require('../models/LeaveRequest');
 require('../models/Payroll');
@@ -177,6 +177,57 @@ function canActOnCurrentStep(role, approval, actor = {}) {
 
   const approvers = [step.roleKey, ...(step.alternateRoleKeys || [])].filter(Boolean);
   return approvers.includes(role);
+}
+
+/**
+ * Who is behind a budget request: whoever submitted it, plus whoever created
+ * the expense (a draft can be created by one person and submitted by another).
+ */
+function budgetRequesterIds(approval, expense = null) {
+  return [approval?.requestedBy, expense?.createdBy]
+    .filter(Boolean)
+    .map((id) => String(id._id || id));
+}
+
+/** Staff logins share the company's userId, so staff are identified by staffId only. */
+function isBudgetRequester(approval, expense, actor = {}) {
+  if (!isBudgetExpenseApproval(approval)) return false;
+  const actorId = actor.staffId || (actor.isStaff ? null : actor.userId);
+  return Boolean(actorId) && budgetRequesterIds(approval, expense).includes(String(actorId));
+}
+
+async function loadBudgetExpense(approval) {
+  if (!approval?.relatedId || !isBudgetExpenseApproval(approval)) return null;
+  return Expense.findById(approval.relatedId).select('createdBy createdByRole').lean();
+}
+
+/**
+ * Requesters cannot decide their own budget request. If they are the only
+ * people holding the next step's role, that step goes to the MD instead of
+ * waiting on someone who is not allowed to act.
+ */
+async function resolveNextBudgetStep(approval, expense, nextStep) {
+  if (!nextStep || nextStep.roleKey === ROLES.MD_DIRECTOR) return nextStep;
+  const requesterIds = budgetRequesterIds(approval, expense);
+  const staff = await Staff.find({ client: approval.client, isActive: true }).select('designation').lean();
+  const holderIds = staff
+    .filter((row) => resolvePortalRole(row, 'client') === nextStep.roleKey)
+    .map((row) => String(row._id));
+  if (holderIds.some((id) => !requesterIds.includes(id))) return nextStep;
+  const requesterHoldsStep = holderIds.length > 0 || expense?.createdByRole === nextStep.roleKey;
+  if (!requesterHoldsStep) return nextStep;
+
+  const mdStep = approval.steps.find(
+    (s) => s.stepNumber > nextStep.stepNumber && s.roleKey === ROLES.MD_DIRECTOR
+  );
+  if (mdStep) {
+    nextStep.status = 'skipped';
+    nextStep.comments = 'Skipped: the requester cannot approve their own budget request';
+    return mdStep;
+  }
+  nextStep.roleKey = ROLES.MD_DIRECTOR;
+  nextStep.roleLabel = ROLE_LABELS[ROLES.MD_DIRECTOR];
+  return nextStep;
 }
 
 function approvalVesselId(approval) {
@@ -768,6 +819,7 @@ async function listApprovals(clientId, query = {}, actor = {}) {
     const gate = await contractVesselGate(actor, clientOid);
     rows = rows.filter((a) => (
       canActOnCurrentStep(actor.role, a)
+      && !isBudgetRequester(a, a.relatedId, actor)
       && passesContractVesselGate(a, gate)
     ));
   }
@@ -979,6 +1031,11 @@ async function actOnApproval(clientId, approvalId, body = {}, actor = {}) {
   }
   await assertContractVesselAccess(approval, actor);
 
+  const requestedExpense = await loadBudgetExpense(approval);
+  if (isBudgetRequester(approval, requestedExpense, actor)) {
+    throw httpError('You cannot approve or reject your own budget request. Another approver must decide it.', 403);
+  }
+
   if (isRequestChanges || !isApprove) {
     const remarks = String(comments || '').trim();
     if (!remarks) {
@@ -1065,9 +1122,12 @@ async function actOnApproval(clientId, approvalId, body = {}, actor = {}) {
     };
   }
 
-  const nextStep = (approval.steps || []).find(
+  let nextStep = (approval.steps || []).find(
     (s) => s.stepNumber === approval.currentStep + 1
   );
+  if (budgetExpense) {
+    nextStep = await resolveNextBudgetStep(approval, requestedExpense, nextStep);
+  }
 
   if (isContractAssignmentApproval(approval)) {
     for (const s of approval.steps || []) {

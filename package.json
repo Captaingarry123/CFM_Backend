@@ -9,7 +9,8 @@
     "dev": "node scripts/free-port.js && nodemon index.js",
     "seed:live": "node scripts/seed-live-fleet-data.js",
     "seed:repair-ids": "node scripts/seed-live-fleet-data.js --repair-only",
-    "test:security": "node tests/security-phase0.test.js"
+    "test:security": "node tests/security-phase0.test.js",
+    "test:budget-approval": "node tests/budget-self-approval.test.js"
   },
   "overrides": {
     "fast-xml-parser": "5.5.8"
