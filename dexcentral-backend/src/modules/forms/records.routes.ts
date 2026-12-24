@@ -10,7 +10,8 @@
  *
  * The review chain comes from the template version the record was started on.
  * A step whose role is the author's own role is skipped, so a Master filing a
- * report is not asked to review it.
+ * report is not asked to review it. Nobody decides on a form they submitted or
+ * whose previous step they took (review.ts).
  *
  * Every step writes one line to the record's history (form_record_events) and
  * one entry to the audit trail, in the same transaction as the change.
@@ -26,6 +27,7 @@ import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { canStart, loadViewer, requireTemplateOwner, visibleRecordsSql, type Viewer } from './access.js';
 import { checkValues, type FieldDef } from './fields.js';
+import { reviewRefusal } from './review.js';
 
 const STATUSES = ['draft', 'submitted', 'under_review', 'returned', 'closed', 'void'] as const;
 const values = z.record(z.string(), z.unknown()).default({});
@@ -221,8 +223,9 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
       const rec = await loadVisible(tx, viewer, id);
-      if (!rec.waitingOn || rec.waitingOn.roleKey !== who.roleKey) throw forbidden('This form is not waiting on your role');
-      const step = nextStep(rec.reviewChain, rec.waitingOn.step - 1, rec.createdBy.roleKey);
+      const refusal = await reviewRefusal(tx, who, rec);
+      if (refusal) throw forbidden(refusal);
+      const step = nextStep(rec.reviewChain, rec.waitingOn!.step - 1, rec.createdBy.roleKey);
       if (step === -1) {
         await tx.query(
           `update form_records set status = 'closed', waiting_step = null, waiting_role = null, closed_at = now(), closed_by = $2,
@@ -252,7 +255,8 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
       const rec = await loadVisible(tx, viewer, id);
-      if (!rec.waitingOn || rec.waitingOn.roleKey !== who.roleKey) throw forbidden('This form is not waiting on your role');
+      const refusal = await reviewRefusal(tx, who, rec);
+      if (refusal) throw forbidden(refusal);
       await tx.query(
         `update form_records set status = 'returned', waiting_step = null, waiting_role = null, updated_at = now() where id = $1`, [id],
       );
@@ -349,7 +353,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         history: await loadHistory(tx, id),
         raisedRecords: raised.rows.map((r) => { const x = toRecord(r); return { id: x.id, reference: x.reference, title: x.template.title, status: x.status }; }),
         canEdit: rec.createdBy.id === who.userId && ['draft', 'returned'].includes(rec.status),
-        canReview: rec.waitingOn?.roleKey === who.roleKey,
+        canReview: (await reviewRefusal(tx, who, rec)) === null,
       };
     });
   });

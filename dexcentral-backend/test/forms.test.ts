@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ago, as, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
+import { reviewRefusal } from '../src/modules/forms/review.js';
 
 let env: TestEnv;
 let A: Awaited<ReturnType<typeof seedClient>>;
@@ -214,9 +215,18 @@ describe('a Master files a near miss; the office raises an NCR from it', () => {
     expect(sub.body.waitingOn.roleKey).toBe('safety-supt');
   });
 
-  it("shows in the superintendent's waiting list", async () => {
+  it("shows in the superintendent's waiting list and Live Inbox", async () => {
     const list = await api(t['safety-supt']!, 'GET', '/api/v2/forms/records?waitingOnMe=true');
     expect(list.body.items.map((r: any) => r.id)).toContain(nm);
+    const inbox = await api(t['safety-supt']!, 'GET', '/api/v2/inbox');
+    expect(inbox.status).toBe(200);
+    const item = inbox.body.waitingForms.find((f: any) => f.id === nm);
+    expect(item).toMatchObject({ source: 'form', title: "Near-miss report", dueAt: null, overdue: false });
+    expect(item.ref).toMatch(/-NMR-\d{2}-0001$/);
+    expect(inbox.body.counts.waiting).toBeGreaterThanOrEqual(inbox.body.waitingForMe.length + 1);
+    // The Master filed it, so it is not in the Master's inbox.
+    const master = await api(t['master']!, 'GET', '/api/v2/inbox');
+    expect(master.body.waitingForms.map((f: any) => f.id)).not.toContain(nm);
   });
 
   it('raises a linked NCR with an office reference', async () => {
@@ -261,5 +271,40 @@ describe('versions', () => {
     expect(v.body.voidReason).toBe('Started by mistake');
     // Never submitted, so it stays private to its author.
     expect((await api(t['master']!, 'GET', `/api/v2/forms/records/${draft.body.id}`)).status).toBe(404);
+  });
+});
+
+describe('separation of duties', () => {
+  it('nobody decides on a form they submitted, even after moving into a reviewing role', async () => {
+    const who = { userId: 'u-1', roleKey: 'dpa' } as any;
+    const rec = { id: 'r-1', createdBy: { id: 'u-1' }, waitingOn: { roleKey: 'dpa' } };
+    expect(await reviewRefusal({} as any, who, rec)).toMatch(/You submitted this form/);
+    expect(await reviewRefusal({} as any, { ...who, roleKey: 'master' }, rec)).toMatch(/not waiting on your role/);
+  });
+
+  it('the person who took the previous step cannot take the next one', async () => {
+    const dpa1 = t['dpa']!;
+    await user('dpa');
+    const dpa2 = t['dpa']!;
+    const made = await api(dpa1, 'POST', '/api/v2/forms/templates', {
+      side: 'office', departmentCode: 'QHS', category: 'Audit', code: 'DRV', title: 'Document review', basis: 'sms',
+      fields: [{ key: 'note', label: 'Note', type: 'text', required: true }], filledBy: ['safety-supt'], reviewChain: ['dpa', 'dpa'],
+    });
+    expect(made.status).toBe(201);
+    const rec = await api(t['safety-supt']!, 'POST', '/api/v2/forms/records', { templateId: made.body.id, values: { note: 'Checked' } });
+    await api(t['safety-supt']!, 'POST', `/api/v2/forms/records/${rec.body.id}/submit`, {});
+    expect((await api(dpa1, 'POST', `/api/v2/forms/records/${rec.body.id}/accept`, {})).status).toBe(200);
+
+    const again = await api(dpa1, 'POST', `/api/v2/forms/records/${rec.body.id}/accept`, {});
+    expect(again.status).toBe(403);
+    expect(again.body.message).toMatch(/previous step/);
+    expect((await api(dpa1, 'POST', `/api/v2/forms/records/${rec.body.id}/return`, { comment: 'Back to you' })).status).toBe(403);
+    expect((await api(dpa1, 'GET', `/api/v2/forms/records/${rec.body.id}`)).body.canReview).toBe(false);
+    expect((await api(dpa1, 'GET', '/api/v2/inbox')).body.waitingForms.map((f: any) => f.id)).not.toContain(rec.body.id);
+
+    expect((await api(dpa2, 'GET', '/api/v2/inbox')).body.waitingForms.map((f: any) => f.id)).toContain(rec.body.id);
+    const done = await api(dpa2, 'POST', `/api/v2/forms/records/${rec.body.id}/accept`, {});
+    expect(done.status).toBe(200);
+    expect(done.body.status).toBe('closed');
   });
 });
