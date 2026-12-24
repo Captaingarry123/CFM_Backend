@@ -77,7 +77,7 @@ describe('starter library and catalogue', () => {
   it('installs once; a second install skips what is there', async () => {
     const first = await api(adminA, 'POST', '/api/v2/forms/starter-library/install', {});
     expect(first.status).toBe(200);
-    expect(first.body.installed.length).toBe(10);
+    expect(first.body.installed.length).toBe(11);
     const again = await api(adminA, 'POST', '/api/v2/forms/starter-library/install', {});
     expect(again.body.installed).toEqual([]);
     const all = await api(adminA, 'GET', '/api/v2/forms/templates');

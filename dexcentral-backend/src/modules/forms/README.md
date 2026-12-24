@@ -22,6 +22,23 @@ Plan and starter catalogue: https://claude.ai/artifact/41eCQj9rSwN8kXa7XRjPAv
   requires flag approval for electronic record books. The hub holds supporting
   records such as the garbage handover receipt.
 
+## Incidents: one register, each incident once
+
+`incident-report` (filled on board) and `incident-report-office` (QHSE Manager,
+Vetting, PSC and Environment) are one register. The rules are in `incidents.ts`.
+Submitting either compares it with the reports on the same vessel within 24 hours:
+
+- 409 `possible_duplicate` with `details.matches`: ask the author. To go on, submit
+  again with `differentFrom: { recordIds, reason }`. The reason goes in the history
+  and nobody is asked about that pair again.
+- 409 `incident_already_reported`: same form, vessel, type and minute. There is no
+  way past it; the author comments on the existing report instead.
+
+The office report goes to the Safety Manager and then the DPA, who can read it from
+the moment it is sent. A shore position nobody holds is passed over, and the history
+says so. The offline outbox must keep a report refused with `possible_duplicate` and
+put the question to its author; it must never drop it.
+
 ## Tables (migration `100_forms.sql`)
 
 | Table | Holds |
@@ -42,7 +59,7 @@ Plan and starter catalogue: https://claude.ai/artifact/41eCQj9rSwN8kXa7XRjPAv
 | POST | /api/v2/forms/templates/:id/versions | same, with a reason |
 | PATCH | /api/v2/forms/templates/:id | same, with a reason (rename, retire) |
 | GET, POST | /api/v2/forms/starter-library, /install | read: signed in; install: as above |
-| GET | /api/v2/forms/records[?side&departmentCode&category&templateId&status&vesselId&from&to&search&waitingOnMe&mine] | what the user may see |
+| GET | /api/v2/forms/records[?side&departmentCode&category&templateId&status&vesselId&from&to&search&waitingOnMe&mine&involvesMe&open] | what the user may see |
 | POST | /api/v2/forms/records | roles in the version's `filledBy` |
 | PATCH | /api/v2/forms/records/:id | author, draft or returned |
 | POST | /api/v2/forms/records/:id/submit | author |
@@ -63,7 +80,7 @@ Who sees which record is written out at the top of `access.ts`.
 
 ## Test
 
-`npm test` runs `test/forms.test.ts` against a real PostgreSQL.
+`npm test` runs `test/forms.test.ts` and `test/incidents.test.ts` against a real PostgreSQL.
 
 ## Filled in offline on board
 
