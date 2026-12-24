@@ -7,8 +7,6 @@
  *   GET  /api/v2/workflow-records/:id           one record with its full history and my next actions
  *   POST /api/v2/workflow-records/:id/actions   { action, note?, values?, evidence? }
  *   GET  /api/v2/inbox                          waiting for me (workflows and forms), and raised by me and still open
- *   GET  /api/v2/admin/approval-rules           the client's limits (client admin, Risk & Compliance)
- *   PUT  /api/v2/admin/approval-rules/:key      set a limit and approver (client admin)
  *
  * Who sees a record: the person who raised it, people who own its current step,
  * anyone who acted on it, positions the workflow names as readers, Risk & Compliance (read-only everywhere) and client
@@ -23,16 +21,18 @@ import { withContext } from '../../db/context.js';
 import type { Db, Tx } from '../../db/pool.js';
 import { badRequest, forbidden, HttpError, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
-import { requireClientAdmin, visibleVesselIds } from '../../shared/permissions.js';
+import { visibleVesselIds } from '../../shared/permissions.js';
 import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.routes.js';
 import { formsWaitingFor } from '../forms/review.js';
+import { applyLimitChange, completeLimitChange, ruleFor } from '../approval-rules/approval-rules.js';
 import { loadReportingLine } from '../management/reporting-line.js';
+import { approver, limitCovers } from '../management/workflows.js';
 import {
   actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
-  type ApprovalRule, type Ctx, type Owner, type WorkflowDef,
+  type Ctx, type Owner, type WorkflowDef,
 } from './definitions.js';
 
 const ENTITY = 'workflow_record';
@@ -43,14 +43,6 @@ function defOf(code: string): WorkflowDef {
   const def = WORKFLOWS[code];
   if (!def) throw badRequest(`Unknown workflow: ${code}`);
   return def;
-}
-
-async function ruleFor(tx: Tx, def: WorkflowDef): Promise<ApprovalRule | null> {
-  if (!def.ruleKey) return null;
-  const { rows } = await tx.query(
-    'select limit_amount, currency, approver_role from approval_rules where rule_key = $1', [def.ruleKey]);
-  const r = rows[0];
-  return r ? { limitAmount: r.limit_amount === null ? null : Number(r.limit_amount), currency: r.currency, approverRole: r.approver_role } : null;
 }
 
 /** An active user of this client (RLS) with their role, or null. */
@@ -74,13 +66,20 @@ async function assertShoreRole(tx: Tx, role: unknown) {
  * (e.g. a Compliance Officer declaring their own gift) goes one level up, to the role
  * it reports to, so nobody reviews their own declaration.
  */
-async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Person, data: Record<string, any>, vesselId: string | null) {
+async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Person, ctx: Ctx, vesselId: string | null) {
   if (typeof owner === 'object' && 'raiser' in owner) return { role: raiser.role, userId: raiser.id };
   if (typeof owner === 'object' && 'managerOfRaiser' in owner) {
     return someone((await loadReportingLine(tx, vesselId)).managerOf(raiser.role, raiser.id));
   }
+  if (typeof owner === 'object' && 'aboveLimit' in owner) {
+    const line = await loadReportingLine(tx, vesselId);
+    for (let up = line.managerOf(ctx.ownerRole!); up; up = line.managerOf(up.role)) {
+      if (limitCovers(ctx, up.role)) return up;
+    }
+    return someone(line.filled(approver(ctx), raiser.id));
+  }
   if (typeof owner === 'object') {
-    const p = await person(tx, data[owner.userFromData]);
+    const p = await person(tx, ctx.data[owner.userFromData]);
     if (!p) throw badRequest('The person this goes to does not have an active login');
     return { role: p.role, userId: p.id };
   }
@@ -183,7 +182,7 @@ async function history(tx: Tx, id: string) {
 
 async function withDetail(tx: Tx, who: RequestIdentity, r: Record<string, any>) {
   const def = WORKFLOWS[r.workflow]!;
-  const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def), ownerRole: r.owner_role };
+  const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def, r.data), ownerRole: r.owner_role };
   const refusal = await refusalFor(tx, who, r);
   const ownsStep = r.status === 'open' && (r.owner_user_id ? r.owner_user_id === who.userId : r.owner_role === who.roleKey);
   return {
@@ -272,11 +271,12 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     if (def.raisers && !def.raisers.includes(who.roleKey)) throw forbidden(`Your role cannot raise a ${def.name}`);
     const prepared = def.prepare?.(parse(def.data, body.data) as Record<string, any>, { id: who.userId, role: who.roleKey, scope: who.scope });
     if (prepared && 'error' in prepared) throw badRequest(prepared.error);
-    const data = prepared?.data ?? (parse(def.data, body.data) as Record<string, any>);
+    let data = prepared?.data ?? (parse(def.data, body.data) as Record<string, any>);
     if (def.vessel === 'required' && !body.vesselId) throw badRequest('Choose the vessel');
     const record = await withContext(db, who, async (tx) => {
       const raiser = (await person(tx, who.userId))!;
       if (def.code === 'RTA') await assertShoreRole(tx, data.ownerRole);
+      if (def.code === 'APL') data = await completeLimitChange(tx, data);
       if (data.ownerRole && def.code === 'RRC') await assertShoreRole(tx, data.ownerRole);
       await assertRegisterCodes(tx, data);
       if (SENIOR_TO_RAISER[def.code]) await assertSenior(tx, data[SENIOR_TO_RAISER[def.code]!], raiser);
@@ -293,9 +293,9 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
         const mine = def.vessel ? await visibleVesselIds(tx, who) : null;
         if (mine && !mine.includes(body.vesselId)) throw badRequest('Choose a vessel you are responsible for');
       }
-      const ctx: Ctx = { data, rule: await ruleFor(tx, def) };
+      const ctx: Ctx = { data, rule: await ruleFor(tx, def, data) };
       const step = def.first(ctx);
-      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, data, body.vesselId ?? null);
+      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, ctx, body.vesselId ?? null);
       const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);
       const excluded = [...(def.ownRequest ? [who.userId] : []), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
       const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: def.refDepartment ? who.departmentCode : 'RSK', type: def.code });
@@ -345,7 +345,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       const refusal = await refusalFor(tx, who, r);
       if (refusal) throw r.status !== 'open' ? new HttpError(409, refusal, 'conflict') : forbidden(refusal);
       const def = WORKFLOWS[r.workflow]!;
-      const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def), ownerRole: r.owner_role };
+      const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def, r.data), ownerRole: r.owner_role };
       const verdict = decideStep(def, r.step, body.action, ctx, { note: body.note, evidence: body.evidence, values: body.values });
       if (!verdict.ok) throw new HttpError(verdict.status, verdict.message, verdict.status === 409 ? 'conflict' : 'bad_request', verdict.details);
       const data = verdict.data;
@@ -358,13 +358,14 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
         const raiser = await person(tx, r.raised_by);
         if (!raiser) throw badRequest('The person who raised this no longer has an active login; ask a client administrator');
         const next = def.steps[verdict.to]!;
-        owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser, data, r.vessel_id);
+        owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser, { ...ctx, data }, r.vessel_id);
         due = dueAt(next.due, data, r.due_at);
       }
       // Side effects of a finished workflow, in the same transaction as the decision.
       if (def.code === 'KCH' && verdict.ended === 'done' && verdict.outcome === 'approved') {
         await applyApprovedLimitChange(tx, who, data, r.ref);
       }
+      if (def.code === 'APL' && verdict.ended === 'done') await applyLimitChange(tx, who, id, r.ref, data);
       await tx.query(
         `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = $6,
                 due_at = $7, data = $8, reader_roles = coalesce($9, reader_roles), updated_at = now() where id = $1`,
@@ -408,42 +409,6 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
           overdue: waiting.filter((r) => r.overdue).length + waitingForms.filter((f) => f.overdue).length,
         },
       };
-    });
-  });
-
-  // --- Approval rules: the client's own limits ---
-  app.get('/api/v2/admin/approval-rules', async (req) => {
-    const who = req.identity();
-    if (!who.isClientAdmin && !who.readsAllDepartments) throw forbidden();
-    return withContext(db, who, async (tx) => {
-      const { rows } = await tx.query(
-        `select rule_key as "key", limit_amount as "limitAmount", currency, approver_role as "approverRole", updated_at as "updatedAt"
-           from approval_rules order by rule_key`);
-      return { items: rows.map((r) => ({ ...r, limitAmount: r.limitAmount === null ? null : Number(r.limitAmount) })) };
-    });
-  });
-
-  app.put('/api/v2/admin/approval-rules/:key', async (req) => {
-    const who = req.identity();
-    requireClientAdmin(who);
-    const { key } = parse(z.object({ key: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/) }), req.params);
-    const body = parse(z.object({
-      limitAmount: z.number().nonnegative().max(100_000_000).nullable(),
-      currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('USD'),
-      approverRole: z.string().min(2).max(60).nullable().default(null),
-      reason: z.string().trim().min(5, 'Please give a reason (at least 5 characters)').max(1000),
-    }), req.body);
-    return withContext(db, who, async (tx) => {
-      const before = await tx.query('select limit_amount, currency, approver_role from approval_rules where rule_key = $1', [key]);
-      const { rows } = await tx.query(
-        `insert into approval_rules (client_id, rule_key, limit_amount, currency, approver_role, updated_by)
-         values ($1, $2, $3, $4, $5, $6)
-         on conflict (client_id, rule_key) do update set limit_amount = excluded.limit_amount, currency = excluded.currency,
-           approver_role = excluded.approver_role, updated_by = excluded.updated_by, updated_at = now()
-         returning rule_key as "key", limit_amount as "limitAmount", currency, approver_role as "approverRole"`,
-        [who.clientId, key, body.limitAmount, body.currency, body.approverRole, who.userId]);
-      await recordAudit(tx, who, { entityType: 'approval_rule', entityId: key, action: 'set', reason: body.reason, before: before.rows[0] ?? null, after: rows[0] });
-      return { ...rows[0], limitAmount: rows[0].limitAmount === null ? null : Number(rows[0].limitAmount) };
     });
   });
 }

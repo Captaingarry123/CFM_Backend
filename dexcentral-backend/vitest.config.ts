@@ -6,5 +6,6 @@ export default defineConfig({
     // Tests share one database; run files one after another.
     fileParallelism: false,
     testTimeout: 20000,
+    hookTimeout: 20000, // creating a dozen users hashes a dozen passwords
   },
 });
