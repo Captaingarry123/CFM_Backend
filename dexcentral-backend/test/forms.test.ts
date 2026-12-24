@@ -346,10 +346,21 @@ describe('filled in offline on board', () => {
     expect(cross.status).toBe(409);
   });
 
-  it('refuses a device time in the future or without an offset', async () => {
+  it('keeps a write from a fast device clock, and marks the clock as suspect', async () => {
     const future = new Date(Date.now() + 3600_000).toISOString();
     const res = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', { templateId: tpl.TBT, vesselId: vessel.id, values: {} }, { 'x-device-time': future });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(201);
+    expect(res.body.clockSuspect).toBe(true);
+    expect(res.body.filledAt).toBe(future);
+    const rec = await api(t['chief-officer']!, 'GET', `/api/v2/forms/records/${res.body.id}`);
+    expect(rec.body.history[0].deviceAheadSeconds).toBeGreaterThan(3500);
+    // A small drift is within tolerance.
+    const near = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', { templateId: tpl.TBT, vesselId: vessel.id, values: {} },
+      { 'x-device-time': new Date(Date.now() + 60_000).toISOString() });
+    expect(near.body.clockSuspect).toBe(false);
+  });
+
+  it('refuses a device time without an offset', async () => {
     const bare = await api(t['chief-officer']!, 'POST', '/api/v2/forms/records', { templateId: tpl.TBT, vesselId: vessel.id, values: {} }, { 'x-device-time': '2026-12-20T10:00:00' });
     expect(bare.status).toBe(400);
   });

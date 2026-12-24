@@ -22,7 +22,7 @@ import { withContext } from '../../db/context.js';
 import type { Db, Tx } from '../../db/pool.js';
 import { badRequest, conflict, forbidden, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
-import { deviceTimeOf } from '../../shared/device-time.js';
+import { deviceTimeOf, type DeviceTime } from '../../shared/device-time.js';
 import { isoDateTime, pageQuery, parse, reason, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
@@ -36,7 +36,7 @@ const comment = z.string().trim().min(2).max(4000);
 
 const SELECT = `
   select r.id, r.reference, r.status, r."values", r.waiting_step, r.waiting_role, r.vessel_id, r.raised_from_record_id,
-         r.created_at, r.created_by, r.created_role, r.updated_at, r.submitted_at, r.closed_at, r.void_reason, r.filled_at,
+         r.created_at, r.created_by, r.created_role, r.updated_at, r.submitted_at, r.closed_at, r.void_reason, r.filled_at, r.clock_suspect,
          t.id as template_id, t.code, t.title, t.side, t.department_code, t.category,
          v.id as version_id, v.version, v.fields, v.review_chain,
          ves.name as vessel_name, ves.code as vessel_code,
@@ -60,7 +60,7 @@ function toRecord(r: Record<string, any>) {
     createdBy: { id: r.created_by, name: r.created_by_name, roleKey: r.created_role },
     createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
     submittedAt: r.submitted_at?.toISOString() ?? null, closedAt: r.closed_at?.toISOString() ?? null, voidReason: r.void_reason,
-    filledAt: r.filled_at?.toISOString() ?? null,
+    filledAt: r.filled_at?.toISOString() ?? null, clockSuspect: r.clock_suspect as boolean,
   };
 }
 type FormRecord = ReturnType<typeof toRecord> & { fields: FieldDef[] };
@@ -81,24 +81,27 @@ export function nextStep(chain: string[], from: number, authorRole: string): num
 }
 
 /** The caller, plus the device clock when the write came from the offline outbox. */
-type Actor = RequestIdentity & { deviceTime: string | null };
-const actor = (req: { identity(): RequestIdentity } & Parameters<typeof deviceTimeOf>[0]): Actor =>
-  ({ ...req.identity(), deviceTime: deviceTimeOf(req) });
+type Actor = RequestIdentity & { device: DeviceTime | null; deviceTime: string | null };
+function actor(req: { identity(): RequestIdentity } & Parameters<typeof deviceTimeOf>[0]): Actor {
+  const device = deviceTimeOf(req);
+  return { ...req.identity(), device, deviceTime: device?.at ?? null };
+}
 
 async function addEvent(tx: Tx, who: Actor, recordId: string, action: string,
   extra: { comment?: string | null; toUserId?: string; linkedRecordId?: string } = {}) {
   await tx.query(
     `insert into form_record_events
-       (client_id, record_id, actor_user_id, actor_role, action, comment, to_user_id, linked_record_id, device_time)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       (client_id, record_id, actor_user_id, actor_role, action, comment, to_user_id, linked_record_id, device_time, device_ahead_seconds)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [who.clientId, recordId, who.userId, who.roleKey, action, extra.comment ?? null, extra.toUserId ?? null,
-      extra.linkedRecordId ?? null, who.deviceTime],
+      extra.linkedRecordId ?? null, who.deviceTime, who.device?.aheadSeconds ?? null],
   );
+  if (who.device?.aheadSeconds) await tx.query('update form_records set clock_suspect = true where id = $1', [recordId]);
 }
 
 async function loadHistory(tx: Tx, recordId: string) {
   const { rows } = await tx.query(
-    `select e.id::text, e.occurred_at, e.device_time, e.action, e.comment, e.actor_role, ro.name as actor_role_name,
+    `select e.id::text, e.occurred_at, e.device_time, e.device_ahead_seconds, e.action, e.comment, e.actor_role, ro.name as actor_role_name,
             u.full_name as actor_name, tu.full_name as to_name, e.linked_record_id, lr.reference as linked_reference
        from form_record_events e
        join users u on u.id = e.actor_user_id
@@ -108,7 +111,7 @@ async function loadHistory(tx: Tx, recordId: string) {
       where e.record_id = $1 order by e.id`, [recordId],
   );
   return rows.map((e) => ({
-    id: e.id, at: e.occurred_at.toISOString(), deviceAt: e.device_time?.toISOString() ?? null, action: e.action, comment: e.comment,
+    id: e.id, at: e.occurred_at.toISOString(), deviceAt: e.device_time?.toISOString() ?? null, deviceAheadSeconds: e.device_ahead_seconds, action: e.action, comment: e.comment,
     by: { name: e.actor_name, roleKey: e.actor_role, roleName: e.actor_role_name },
     forwardedTo: e.to_name, linkedRecord: e.linked_record_id ? { id: e.linked_record_id, reference: e.linked_reference } : null,
   }));
@@ -193,8 +196,9 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       if (before.createdBy.id !== who.userId) throw forbidden('Only the author can edit this form');
       if (!['draft', 'returned'].includes(before.status)) throw conflict('Only a draft or a returned form can be edited');
       checkValues(before.fields, body.values, false);
-      await tx.query(`update form_records set "values" = $2, filled_at = coalesce($3::timestamptz, now()), updated_at = now() where id = $1`,
-        [id, JSON.stringify(body.values), who.deviceTime]);
+      await tx.query(`update form_records set "values" = $2, filled_at = coalesce($3::timestamptz, now()),
+           clock_suspect = clock_suspect or $4, updated_at = now() where id = $1`,
+        [id, JSON.stringify(body.values), who.deviceTime, Boolean(who.device?.aheadSeconds)]);
       const after = await loadVisible(tx, viewer, id);
       await audit(tx, who, after, 'update', { values: before.values }, { values: after.values });
       return strip(after);

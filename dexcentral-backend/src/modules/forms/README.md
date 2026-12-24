@@ -64,3 +64,24 @@ Who sees which record is written out at the top of `access.ts`.
 ## Test
 
 `npm test` runs `test/forms.test.ts` against a real PostgreSQL.
+
+## Filled in offline on board
+
+Ships fill in forms on enrolled computers without a connection; the device outbox
+sends the writes when the ship is back online. The forms side of that contract:
+
+- **Create** accepts `id` (UUID v4) made on the device. Sending the same create
+  again returns 200 with the record already made, with no second `created` event.
+  An id held by another user, or by another client, is refused with 409.
+- **`X-Device-Time`** (ISO with offset) on any write is kept next to the server's
+  time: `filledAt` on the record (last save or submit by the author) and
+  `deviceAt` on each history event. A time without an offset is refused. A time
+  ahead of the server is kept as sent, because ship clocks drift; beyond five
+  minutes the event carries `deviceAheadSeconds` and the record `clockSuspect`,
+  for reviewers and the DPA to see.
+- **`Idempotency-Key`** is accepted on every other write. The shared plugin that
+  replays a repeated write comes with the sync layer.
+- Still to come, with device enrolment: on-board review steps signed offline
+  (PIN against the device's offline verifier, separation of duties checked on
+  the device and again at sync, failures flagged to the DPA), and vessel
+  references taken from the device's number block. Shore steps stay online only.
