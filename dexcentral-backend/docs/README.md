@@ -15,6 +15,10 @@ npm install
 ./scripts/dev-db.sh            # creates the local database and the two database roles
 cp .env.example .env
 MIGRATION_DATABASE_URL=postgres://dexcentral_owner:dev_owner_password@localhost:5432/dexcentral npm run migrate
+# Optional: demo client with admin, crewing officer, crew superintendent, crewing manager, 3 vessels
+DEV_SEED=1 DEV_SEED_PASSWORD='choose-12+-chars' \
+  MIGRATION_DATABASE_URL=postgres://dexcentral_owner:dev_owner_password@localhost:5432/dexcentral \
+  DATABASE_URL=postgres://dexcentral_app:dev_app_password@localhost:5432/dexcentral npm run seed:dev
 npm run dev                    # API on http://localhost:4000
 npm test                       # needs a PostgreSQL superuser URL in TEST_ADMIN_DATABASE_URL (default postgres/postgres)
 ```

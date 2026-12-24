@@ -14,6 +14,9 @@ const schema = z.object({
   SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(12),
   // Comma-separated browser origins allowed to call the API cross-domain (local dev only).
   CORS_ORIGINS: z.string().default('').transform((v) => v.split(',').map((o) => o.trim()).filter(Boolean)),
+  // Proxies in front of the API whose X-Forwarded-For we trust. AWS: 2 (CloudFront, then the
+  // load balancer, which only accepts CloudFront). Local: 1. Too high lets clients fake their IP.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(3).default(1),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 

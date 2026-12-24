@@ -57,7 +57,7 @@ export class AuthService {
         `select u.id, u.client_id, u.full_name, u.role_key, u.status, u.access_valid_until,
                 (u.status = 'active' and now() >= u.access_valid_from
                   and (u.access_valid_until is null or now() < u.access_valid_until)) as has_access,
-                r.department_code, r.scope, r.is_client_admin
+                r.department_code, r.scope, r.is_client_admin, r.reads_all_departments
            from users u join roles r on r.key = u.role_key
           where u.id = $1`,
         [row.id],
@@ -75,7 +75,7 @@ export class AuthService {
       const sessionId = s.rows[0]!.id;
       const identity: RequestIdentity = {
         clientId: u.client_id, userId: u.id, roleKey: u.role_key, departmentCode: u.department_code,
-        scope: u.scope, isClientAdmin: u.is_client_admin, fullName: u.full_name, sessionId, requestId: meta.requestId,
+        scope: u.scope, isClientAdmin: u.is_client_admin, readsAllDepartments: u.reads_all_departments, fullName: u.full_name, sessionId, requestId: meta.requestId,
       };
       await recordAudit(tx, identity, { entityType: 'user', entityId: u.id, action: 'login', after: { ip: meta.ip ?? null } });
       const token = await this.issueToken(identity, capped);
@@ -93,6 +93,20 @@ export class AuthService {
       .sign(this.key);
   }
 
+  /**
+   * The user id in a valid token, or null. Used only to key the rate limit per person,
+   * so offices sharing one IP address are not limited together. It does not check the
+   * session; authenticate() does that for every request.
+   */
+  async userIdOf(token: string): Promise<string | null> {
+    try {
+      const { payload } = await jwtVerify(token, this.key, { algorithms: ['HS256'] });
+      return typeof payload.sub === 'string' ? payload.sub : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Verify a bearer token and re-check session and user. Throws 401 if anything is off. */
   async authenticate(token: string, requestId: string): Promise<RequestIdentity> {
     let claims: { sub?: string; cid?: unknown; sid?: unknown };
@@ -106,7 +120,7 @@ export class AuthService {
 
     return withContext(this.db, { clientId, userId }, async (tx) => {
       const { rows } = await tx.query(
-        `select u.id, u.client_id, u.full_name, u.role_key, r.department_code, r.scope, r.is_client_admin
+        `select u.id, u.client_id, u.full_name, u.role_key, r.department_code, r.scope, r.is_client_admin, r.reads_all_departments
            from sessions s
            join users u on u.id = s.user_id
            join roles r on r.key = u.role_key
@@ -120,7 +134,7 @@ export class AuthService {
       if (!u) throw unauthorized('Session ended, please sign in again');
       return {
         clientId: u.client_id, userId: u.id, roleKey: u.role_key, departmentCode: u.department_code,
-        scope: u.scope, isClientAdmin: u.is_client_admin, fullName: u.full_name, sessionId, requestId,
+        scope: u.scope, isClientAdmin: u.is_client_admin, readsAllDepartments: u.reads_all_departments, fullName: u.full_name, sessionId, requestId,
       };
     });
   }

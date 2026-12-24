@@ -17,7 +17,7 @@ export function registerReferenceDataRoutes(app: FastifyInstance, db: Db): void 
         'select code, department_code as "departmentCode", name from assignment_areas order by code')).rows;
       const roles = (await tx.query(
         `select key, department_code as "departmentCode", name, level, scope,
-                is_client_admin as "isClientAdmin", assignment_area as "assignmentArea"
+                is_client_admin as "isClientAdmin", reads_all_departments as "readsAllDepartments", assignment_area as "assignmentArea"
            from roles order by department_code, level, name`)).rows;
       return { departments, areas, roles };
     });

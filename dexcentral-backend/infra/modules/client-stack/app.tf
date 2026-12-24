@@ -267,6 +267,8 @@ locals {
   api_environment = [
     { name = "PORT", value = "4000" },
     { name = "LOG_LEVEL", value = "info" },
+    # CloudFront, then the load balancer: the client IP is the third address from the right.
+    { name = "TRUST_PROXY_HOPS", value = "2" },
     { name = "DOCUMENTS_BUCKET", value = aws_s3_bucket.documents.bucket },
     # CORS_ORIGINS stays unset: website and API share one domain through CloudFront.
   ]
