@@ -1,0 +1,13 @@
+# DexCentral's own test and demo system. Fictional data only: never load a
+# client's real data here. Every release is applied here first, then to pilot
+# clients, then to production clients (see infra/README.md, "Release order").
+region              = "ap-south-1"
+client_account_id   = "333333333333"
+client_code         = "dxtest"
+environment         = "staging"
+domain_name         = "test.dexcentral.example"
+api_origin_domain   = "origin.test.dexcentral.example"
+api_certificate_arn = "arn:aws:acm:ap-south-1:333333333333:certificate/CHANGE-ME"
+web_certificate_arn = "arn:aws:acm:us-east-1:333333333333:certificate/CHANGE-ME"
+api_image           = "222222222222.dkr.ecr.ap-south-1.amazonaws.com/dexcentral-backend@sha256:CHANGE-ME"
+alarm_email         = "oncall@dexcentral.example"

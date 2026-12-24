@@ -2,6 +2,11 @@
 allowed_regions       = ["ap-south-1", "ap-southeast-1"]
 audit_log_bucket_name = "dexcentral-org-audit-logs-CHANGE-ME"
 
+# DexCentral's own test and demo system. Fictional data only, never a client's.
+test_system = {
+  account_email = "aws+test@dexcentral.example"
+}
+
 clients = {
   acme = {
     legal_name    = "Acme Shipping Pte Ltd"
