@@ -3,7 +3,7 @@
  * Director and the Managing Director. Pure rules, like workflow/definitions.ts.
  *
  *   DRP  Department report    sender -> the position they report to accepts it -> copies can read it
- *   MAR  Spending request     requester -> their manager -> the company's approver when above its limit
+ *   MAR  Spending request     requester -> their manager -> above that manager's limit, the next one up whose limit covers it
  *   OFH  Off-hire or delay    raised at once -> back in service -> Operations confirms -> cause closed out
  */
 import { z } from 'zod';
@@ -21,13 +21,15 @@ const MANAGER = () => ({ managerOfRaiser: true as const });
 export const PERIODS_OPEN = 3;
 
 // --- Spending requests -------------------------------------------------------
-const approver = (c: Ctx) => c.rule?.approverRole ?? MD;
-/** The manager's approval is enough only within the company's own limit. No limit set: always the approver. */
+export const approver = (c: Ctx) => c.rule?.approverRole ?? MD;
+/** Whether this position may approve the amount alone, by the company's own limits. No limit set: no. */
+export function limitCovers(c: Ctx, role: string): boolean {
+  const limit = c.rule?.roleLimits[role] ?? c.rule?.limitAmount;
+  if (limit === null || limit === undefined || c.data.currency !== c.rule!.currency) return false;
+  return Number(c.data.amount) <= limit;
+}
 export function needsFinalApproval(c: Ctx): boolean {
-  if (c.ownerRole === MD || c.ownerRole === approver(c)) return false;
-  const limit = c.rule?.limitAmount;
-  if (limit === null || limit === undefined || c.data.currency !== c.rule!.currency) return true;
-  return Number(c.data.amount) > limit;
+  return c.ownerRole !== MD && c.ownerRole !== approver(c) && !limitCovers(c, c.ownerRole ?? '');
 }
 
 // --- Off-hire and delays -----------------------------------------------------
@@ -85,7 +87,7 @@ export const MANAGEMENT_WORKFLOWS: Record<string, WorkflowDef> = {
   MAR: {
     code: 'MAR', name: 'Spending request',
     raisers: [TECH, OPS, FLEET, 'assist-technical-manager', 'tech-superintendent', 'marine-superintendent', 'port-captain', 'port-engineer', 'crewing-manager', 'hr-director'],
-    ruleKey: 'spending-requests', ownRequest: true, skipVacant: true, refDepartment: 'raiser', vessel: 'optional',
+    ruleKey: (data) => (data.inBudget ? 'spending-requests' : 'spending-unbudgeted'), ownRequest: true, skipVacant: true, refDepartment: 'raiser', vessel: 'optional',
     data: z.object({
       kind: z.enum(['capex', 'dry-docking', 'repair', 'over-budget', 'service-contract', 'other']),
       amount: money.positive(),
@@ -106,7 +108,7 @@ export const MANAGEMENT_WORKFLOWS: Record<string, WorkflowDef> = {
         },
       },
       final: {
-        label: 'Approve above the limit', owner: approver, due: { days: 3 },
+        label: 'Approve above the limit', owner: () => ({ aboveLimit: true }), due: { days: 3 },
         actions: { approve: { label: 'Approve', to: 'done', outcome: 'approved' }, return: RETURN(), reject: REJECT },
       },
       revise: reviseStep('manager'),

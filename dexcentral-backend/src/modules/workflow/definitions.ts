@@ -19,6 +19,7 @@
  *   TSK  Task                    assigner -> assignee acknowledges, does it -> assigner verifies
  *   ESC  Escalation              raiser -> senior person acknowledges, resolves -> raiser confirms
  *   DRP, MAR, OFH                reporting to management, see management/workflows.ts
+ *   APL  Approval limit change   client administrator asks -> Managing Director confirms, see approval-rules/
  *
  * Who may never decide (enforced in workflow.routes.ts, whatever the roles say):
  *   - the person who raised the record, when it is their own declaration or request
@@ -28,6 +29,7 @@
  *   - anyone named in excluded_deciders, e.g. the buyer who manages the vendor.
  */
 import { z } from 'zod';
+import { LIMIT_WORKFLOW } from '../approval-rules/workflow.js';
 import { MANAGEMENT_WORKFLOWS } from '../management/workflows.js';
 import { currency, day, money, RAISER, REJECT, RETURN, reviseStep, text } from './parts.js';
 
@@ -35,7 +37,7 @@ export const R1 = 'risk-compliance-manager';
 export const R2 = 'risk-analyst';
 export const R3 = 'compliance-officer';
 
-export interface ApprovalRule { limitAmount: number | null; currency: string; approverRole: string | null }
+export interface ApprovalRule { limitAmount: number | null; currency: string; approverRole: string | null; /** Limit of each approving position. */ roleLimits: Record<string, number> }
 
 export interface Ctx {
   data: Record<string, any>;
@@ -45,8 +47,11 @@ export interface Ctx {
   ownerRole?: string | null;
 }
 
-/** Who owns a step: a role key, the raiser, the raiser's manager, or the user id held in a data field. */
-export type Owner = string | { raiser: true } | { managerOfRaiser: true } | { userFromData: string };
+/**
+ * Who owns a step: a role key, the raiser, the raiser's manager, the next position up whose
+ * own limit covers the amount, or the user id held in a data field.
+ */
+export type Owner = string | { raiser: true } | { managerOfRaiser: true } | { aboveLimit: true } | { userFromData: string };
 
 export interface ActionDef {
   label: string;
@@ -81,7 +86,7 @@ export interface WorkflowDef {
   /** null = anyone signed in may raise it (department modules also raise it automatically). */
   raisers: string[] | null;
   /** Key in approval_rules that sets this workflow's limit and approver. */
-  ruleKey?: string;
+  ruleKey?: string | ((data: Record<string, any>) => string);
   data: z.ZodTypeAny;
   first: (c: Ctx) => string;
   firstDue?: (c: Ctx) => StepDef['due'];
@@ -430,6 +435,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   ...MANAGEMENT_WORKFLOWS,
+  APL: LIMIT_WORKFLOW,
 };
 
 /** data fields whose user must be more senior than the raiser, checked when they are set. */

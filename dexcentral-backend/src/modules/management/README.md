@@ -8,7 +8,7 @@ history work as everywhere else.
 | Code | Workflow | Raised by | Goes to |
 |---|---|---|---|
 | DRP | Department report | the position named in `catalogue.ts` | the manager of the sender, who accepts or returns it |
-| MAR | Spending request | managers and superintendents | the manager of the sender; above the company's limit also the final approver |
+| MAR | Spending request | managers and superintendents | the manager of the sender; above that manager's limit the next position up whose limit covers it |
 | OFH | Off-hire or delay | operations and technical | the person who raised it, Operations Manager, then the Technical Director for technical causes |
 
 ## Why it is built this way
@@ -23,8 +23,9 @@ history work as everywhere else.
   should have come for the last finished period, also when nothing was sent.
 - **Unknown is not zero.** A figure may be null and is shown as not known.
 - **One report for each period.** A unique index stops a second one.
-- **Limits belong to the company** (`approval-rules`, key `spending-requests`).
-  With no limit set, every request goes on to the final approver, the Managing Director.
+- **Limits belong to the company**, one for each approving position, in and outside the
+  budget (`src/modules/approval-rules`). With no limit set, every request goes on to the
+  company's approver, by default the Managing Director.
 
 `GET /api/v2/department-reports` returns `items` (each expected report with its
 status, sender, receiver and copies), `mine` (the reports this person writes,
