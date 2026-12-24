@@ -205,7 +205,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       }),
       req('drillType', 'Drill', 'select', { section: '1. Drill', options: DRILL_TYPES }),
       req('heldAt', 'Date and time (UTC)', 'datetime', { section: '1. Drill' }),
-      f('musterMinutes', 'Time to muster', 'number', { section: '1. Drill', unit: 'minutes' }),
+      f('musterMinutes', 'Time to muster (minutes)', 'number', { section: '1. Drill' }),
       req('title', 'Scenario in one line', 'text', { section: '1. Drill' }),
       req('crewOnBoard', 'Crew on board', 'number', { section: '2. Result' }),
       req('crewAttended', 'Crew who took part', 'number', { section: '2. Result' }),
