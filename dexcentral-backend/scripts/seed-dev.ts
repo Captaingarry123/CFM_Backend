@@ -1,7 +1,8 @@
 /**
  * Local development seed: one demo ship-management client with the HR & Crewing
- * chain (admin, crewing officer, crew superintendent, crewing manager), three
- * vessels split to the officer, and a team. Lets frontend portals sign in to v2.
+ * chain (admin, crewing officer, crew superintendent, crewing manager), the
+ * management and technical chain (md, fleet, tech, ops, techsupt), three vessels
+ * and a team. Lets frontend portals sign in to v2.
  *
  * LOCAL ONLY. Refuses to run unless DEV_SEED=1, and takes the password from
  * DEV_SEED_PASSWORD (12+ characters): no password is written in code.
@@ -55,6 +56,11 @@ if (existing.rowCount) {
     ['officer', 'Demo Crewing Officer', 'crewing-officer'],
     ['supt', 'Demo Crew Superintendent', 'crew-supt'],
     ['manager', 'Demo Crewing Manager', 'crewing-manager'],
+    ['md', 'Demo Managing Director', 'md-director'],
+    ['fleet', 'Demo Fleet Director', 'fleet-director'],
+    ['tech', 'Demo Technical Director', 'tech-director'],
+    ['ops', 'Demo Operations Manager', 'ops-manager'],
+    ['techsupt', 'Demo Technical Superintendent', 'tech-superintendent'],
   ] as const) {
     const u = await call(admin, 'POST', '/api/v2/admin/users', {
       email: `${key}@${domain}`, fullName: name, roleKey: role, temporaryPassword: password, accessValidFrom: since,
@@ -67,9 +73,10 @@ if (existing.rowCount) {
     vessels.push((await call(admin, 'POST', '/api/v2/admin/vessels', { code, imo, name })).id);
   }
   await call(admin, 'POST', '/api/v2/admin/vessel-assignments/bulk', { userId: people.officer, areaCode: 'CRW', vesselIds: vessels, validFrom: since });
+  await call(admin, 'POST', '/api/v2/admin/vessel-assignments/bulk', { userId: people.techsupt, areaCode: 'TEC', vesselIds: vessels, validFrom: since });
   await call(admin, 'POST', '/api/v2/admin/teams', { name: 'Demo Crewing Team', departmentCode: 'CRW', leadUserId: people.supt, memberIds: [people.officer] });
 
-  console.log(`Seeded. Sign in with admin@, officer@, supt@ or manager@${domain} and DEV_SEED_PASSWORD.`);
+  console.log(`Seeded. Sign in with admin@, officer@, supt@, manager@, md@, fleet@, tech@, ops@ or techsupt@${domain} and DEV_SEED_PASSWORD.`);
 }
 
 await app.close();

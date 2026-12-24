@@ -15,7 +15,7 @@ npm install
 ./scripts/dev-db.sh            # creates the local database and the two database roles
 cp .env.example .env
 MIGRATION_DATABASE_URL=postgres://dexcentral_owner:dev_owner_password@localhost:5432/dexcentral npm run migrate
-# Optional: demo client with admin, crewing officer, crew superintendent, crewing manager, 3 vessels
+# Optional: demo client with admin, the crewing chain, the management and technical chain, 3 vessels
 DEV_SEED=1 DEV_SEED_PASSWORD='choose-12+-chars' \
   MIGRATION_DATABASE_URL=postgres://dexcentral_owner:dev_owner_password@localhost:5432/dexcentral \
   DATABASE_URL=postgres://dexcentral_app:dev_app_password@localhost:5432/dexcentral npm run seed:dev
@@ -76,4 +76,5 @@ and write an audit entry in that same transaction.
 | POST | /api/v2/admin/vessel-assignments/:id/end | department manager or client admin |
 | POST | /api/v2/admin/leave-cover | department manager or client admin |
 | GET | /api/v2/admin/users/:id/portfolio | client admin |
+| GET | /api/v2/department-reports | signed in; the reports they send, receive or may read |
 | GET | /api/v2/audit?entityType=&entityId= | depends on the record |
