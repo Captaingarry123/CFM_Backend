@@ -119,6 +119,22 @@ a DNS zone per client (DNS records are created by hand for now, see step 4).
    invalidate the CloudFront cache.
 8. **Confirm the alarm email** sent by SNS after the first apply.
 
+## Release order and the test system
+
+DexCentral keeps its own **test and demo system** next to the real ones (Ganesh,
+24 Dec 2026): account "DexCentral - Test and demo system" in the Staging folder,
+created by `test_system` in `live/management`, and set up like a client with
+`live/client/dxtest.tfvars.example` (`environment = "staging"`). It has the same
+guard rails as client accounts and is sized like a pilot.
+
+- **Fictional data only.** Load it with `npm run seed:dev` (needs `DEV_SEED=1`) or
+  by hand. Never copy a client's data into it, not even for a demo.
+- **Every release goes in this order:** test system, then pilot clients, then
+  production clients. The same image digest moves along; nothing is rebuilt
+  between steps.
+- Demos to prospective clients are given from the test system.
+
+
 The container image lives in the Shared account's ECR. Its repository policy
 must allow pulls from each client account (add the account id when onboarding).
 

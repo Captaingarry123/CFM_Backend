@@ -8,11 +8,11 @@ variable "client_code" {
 }
 
 variable "environment" {
-  description = "'pilot' or 'production'. Production turns on Multi-AZ and deletion protection everywhere."
+  description = "'staging' (DexCentral's test and demo system, fictional data only), 'pilot' or 'production'. Production turns on Multi-AZ and deletion protection everywhere; staging is sized like pilot."
   type        = string
   validation {
-    condition     = contains(["pilot", "production"], var.environment)
-    error_message = "environment must be 'pilot' or 'production'."
+    condition     = contains(["staging", "pilot", "production"], var.environment)
+    error_message = "environment must be 'staging', 'pilot' or 'production'."
   }
 }
 

@@ -44,6 +44,8 @@ locals {
 #   Security   – log archive and security tooling accounts (no client data)
 #   Shared     – CI/CD, container images, the partner hub
 #   Clients    – one account per client
+#     Staging    – DexCentral's own test and demo system: fictional data only.
+#                  Every release goes here first, then to pilot, then to production.
 #     Pilot      – pilot clients (same guard rails, smaller sizing)
 #     Production – live clients
 resource "aws_organizations_organizational_unit" "security" {
@@ -59,6 +61,13 @@ resource "aws_organizations_organizational_unit" "shared" {
 resource "aws_organizations_organizational_unit" "clients" {
   name      = "Clients"
   parent_id = local.root_id
+}
+
+# Under Clients so the test system has exactly the guard rails clients have:
+# a release that passes there meets the same restrictions in production.
+resource "aws_organizations_organizational_unit" "staging" {
+  name      = "Staging"
+  parent_id = aws_organizations_organizational_unit.clients.id
 }
 
 resource "aws_organizations_organizational_unit" "pilot" {
@@ -266,6 +275,7 @@ output "ou_ids" {
   value = {
     security   = aws_organizations_organizational_unit.security.id
     shared     = aws_organizations_organizational_unit.shared.id
+    staging    = aws_organizations_organizational_unit.staging.id
     pilot      = aws_organizations_organizational_unit.pilot.id
     production = aws_organizations_organizational_unit.production.id
   }
