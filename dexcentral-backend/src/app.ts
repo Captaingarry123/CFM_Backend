@@ -49,6 +49,8 @@ export interface AppOptions {
    * this stays empty there. Local development lists http://localhost:3000.
    */
   corsOrigins?: string[];
+  /** See TRUST_PROXY_HOPS in config.ts. Default 1. */
+  trustProxyHops?: number;
 }
 
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -66,9 +68,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const h = req.headers['x-request-id'];
       return typeof h === 'string' && REQUEST_ID.test(h) ? h : randomUUID();
     },
-    // Trust exactly one proxy hop (the AWS load balancer), so a client cannot fake
-    // its IP by sending its own X-Forwarded-For. Matters for rate limiting.
-    trustProxy: (_addr: string, hop: number) => hop < 1,
+    // Trust only the proxies we run (CloudFront and the load balancer in AWS), so a
+    // client cannot fake its IP by sending its own X-Forwarded-For.
+    trustProxy: (_addr: string, hop: number) => hop < (opts.trustProxyHops ?? 1),
     bodyLimit: 1024 * 1024,
   });
 
@@ -79,9 +81,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     allowedHeaders: ['authorization', 'content-type', 'x-request-id'],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
   });
-  await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute' });
-
   const auth = new AuthService(opts.db, opts.auth);
+
+  // Signed-in requests are limited per person, so a whole office behind one IP address
+  // is not limited together; anything else (login, bad tokens) per IP address.
+  await app.register(rateLimit, {
+    global: true,
+    timeWindow: '1 minute',
+    keyGenerator: async (req) => {
+      const h = req.headers.authorization;
+      const userId = typeof h === 'string' && h.startsWith('Bearer ') ? await auth.userIdOf(h.slice(7)) : null;
+      return userId ? `user:${userId}` : `ip:${req.ip}`;
+    },
+    max: (_req, key) => (key.startsWith('user:') ? 600 : 300),
+  });
 
   app.decorateRequest('identity', function (this: { _identity?: RequestIdentity }) {
     if (!this._identity) throw unauthorized();

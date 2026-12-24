@@ -93,6 +93,20 @@ export class AuthService {
       .sign(this.key);
   }
 
+  /**
+   * The user id in a valid token, or null. Used only to key the rate limit per person,
+   * so offices sharing one IP address are not limited together. It does not check the
+   * session; authenticate() does that for every request.
+   */
+  async userIdOf(token: string): Promise<string | null> {
+    try {
+      const { payload } = await jwtVerify(token, this.key, { algorithms: ['HS256'] });
+      return typeof payload.sub === 'string' ? payload.sub : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Verify a bearer token and re-check session and user. Throws 401 if anything is off. */
   async authenticate(token: string, requestId: string): Promise<RequestIdentity> {
     let claims: { sub?: string; cid?: unknown; sid?: unknown };
