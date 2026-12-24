@@ -15,7 +15,7 @@
  */
 import { z } from 'zod';
 import type { Tx } from '../../db/pool.js';
-import { badRequest, HttpError } from '../../shared/errors.js';
+import { HttpError } from '../../shared/errors.js';
 import { reason, uuid } from '../../shared/validation.js';
 import { visibleRecordsSql, type Viewer } from './access.js';
 
@@ -23,7 +23,6 @@ export const INCIDENT_FORMS = ['incident-report', 'incident-report-office'];
 const COMPARED_FORMS = [...INCIDENT_FORMS, 'near-miss'];
 const HOURS_APART = 24;
 const MINUTE = 60_000;
-const CLOCK_TOLERANCE = 5 * MINUTE;
 
 export const isIncidentForm = (starterKey: string | null) => !!starterKey && INCIDENT_FORMS.includes(starterKey);
 
@@ -52,10 +51,6 @@ export async function lockIncidents(tx: Tx, vesselId: string): Promise<void> {
 export async function checkNotRepeated(tx: Tx, viewer: Viewer, mine: Incident, answer?: DifferentFrom): Promise<string | null> {
   const at = Date.parse(mine.values.occurredAt);
   if (Number.isNaN(at)) return null; // the client's own version of the form may not ask for the time
-  // A ship's clock may be wrong and must not stop its report; the office fills in online.
-  if (mine.starterKey === 'incident-report-office' && at > Date.now() + CLOCK_TOLERANCE) {
-    throw badRequest('The incident cannot be in the future');
-  }
 
   const params: unknown[] = [mine.vesselId, COMPARED_FORMS, mine.id];
   const visible = visibleRecordsSql(viewer, params);
@@ -95,7 +90,7 @@ export async function checkNotRepeated(tx: Tx, viewer: Viewer, mine: Incident, a
 }
 
 /**
- * An incident never waits on an empty chair: when nobody holds a shore position in
+ * QHSE work never waits on an empty chair (see passesOverVacant): when nobody holds a shore position in
  * the review chain, the next one that somebody holds gets the report. Returns the
  * step to use and the positions passed over.
  */

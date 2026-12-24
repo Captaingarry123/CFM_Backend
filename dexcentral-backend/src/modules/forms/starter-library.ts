@@ -13,9 +13,10 @@
  * electronic record book needs flag approval. The garbage handover receipt is a
  * supporting record the ship keeps alongside the Garbage Record Book.
  *
- * First 11 of the 40 in the plan; the rest follow once Ganesh confirms the list.
+ * First 14 of the 40 in the plan; the rest follow once Ganesh confirms the list.
  */
 import type { FieldDef } from './fields.js';
+import { CLEAN, DETAINED, DRILL, INSPECTION } from './office-forms.js';
 
 export interface StarterForm {
   key: string;
@@ -47,6 +48,11 @@ const LOCATIONS = [
 ];
 const VOYAGE_PHASES = ['At sea', 'Port, alongside', 'Port, at anchor', 'Manoeuvring / pilotage', 'Cargo operations', 'Bunkering', 'Dry dock'];
 
+const DRILL_TYPES = [
+  'Fire', 'Abandon ship', 'Enclosed space entry and rescue', 'Man overboard', 'Oil spill (SOPEP)', 'Steering gear failure', 'Security', 'Other emergency',
+];
+/** The office positions that record for QHSE. */
+const QHSE_OFFICE = ['qhse-manager', 'vetting-coordinator', 'psc-coordinator', 'env-compliance-officer'];
 const INCIDENT_TYPES = [
   'Personal injury', 'Fire / explosion', 'Pollution', 'Collision', 'Grounding', 'Contact / allision', 'Machinery failure', 'Cargo damage', 'Security', 'Other',
 ];
@@ -166,7 +172,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       req('pollution', 'Any pollution', 'yesno', { section: '3. Consequences' }),
       f('investigator', 'Suggested investigator', 'text', { section: '3. Consequences' }),
     ],
-    filledBy: ['qhse-manager', 'vetting-coordinator', 'psc-coordinator', 'env-compliance-officer'],
+    filledBy: QHSE_OFFICE,
     reviewChain: ['safety-manager', 'dpa'],
   },
   {
@@ -175,7 +181,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
     fields: [
       req('drillType', 'Drill', 'select', {
         section: '1. Drill',
-        options: ['Fire', 'Abandon ship', 'Enclosed space entry and rescue', 'Man overboard', 'Oil spill (SOPEP)', 'Steering gear failure', 'Security', 'Other emergency'],
+        options: DRILL_TYPES,
       }),
       req('heldAt', 'Date and time', 'datetime', { section: '1. Drill' }),
       f('position', 'Port or position', 'text', { section: '1. Drill' }),
@@ -187,6 +193,66 @@ export const STARTER_LIBRARY: StarterForm[] = [
     ],
     filledBy: ['master', 'chief-officer'],
     reviewChain: ['master', 'safety-supt'],
+  },
+  {
+    // The ship's drill report above is the record SOLAS asks for. This one is what the office saw or was told.
+    key: DRILL, side: 'office', departmentCode: 'QHS', category: 'Safety', code: 'DRO',
+    title: 'Drill record from the office', basis: 'sms', legalReference: 'ISM Code 8',
+    fields: [
+      req('source', 'How the office knows', 'select', {
+        section: '1. Drill', options: ['Attended on board', 'Joint exercise of ship and office', 'Reported by the ship'],
+        help: "The ship's own drill report stays the official record",
+      }),
+      req('drillType', 'Drill', 'select', { section: '1. Drill', options: DRILL_TYPES }),
+      req('heldAt', 'Date and time (UTC)', 'datetime', { section: '1. Drill' }),
+      f('musterMinutes', 'Time to muster', 'number', { section: '1. Drill', unit: 'minutes' }),
+      req('title', 'Scenario in one line', 'text', { section: '1. Drill' }),
+      req('crewOnBoard', 'Crew on board', 'number', { section: '2. Result' }),
+      req('crewAttended', 'Crew who took part', 'number', { section: '2. Result' }),
+      f('score', 'Score out of 100', 'number', { section: '2. Result' }),
+      req('equipmentUsed', 'Equipment used and tested', 'textarea', { section: '2. Result' }),
+      req('lessons', 'Observations and improvements', 'textarea', { section: '2. Result' }),
+    ],
+    filledBy: QHSE_OFFICE,
+    reviewChain: ['safety-manager'],
+  },
+  {
+    key: INSPECTION, side: 'office', departmentCode: 'QHS', category: 'Inspection', code: 'INS',
+    title: 'PSC, vetting or flag inspection record', basis: 'sms', legalReference: 'ISM Code 9 and 12',
+    fields: [
+      req('regime', 'Inspection by', 'select', {
+        section: '1. Inspection',
+        options: ['Paris MoU', 'Tokyo MoU', 'Other port state MoU', 'US Coast Guard', 'AMSA (Australia)', 'SIRE 2.0', 'RightShip', 'Flag state', 'Other'],
+      }),
+      req('inspectedAt', 'Date and time (UTC)', 'datetime', { section: '1. Inspection' }),
+      req('port', 'Port', 'text', { section: '1. Inspection' }),
+      f('inspector', 'Inspector', 'text', { section: '1. Inspection' }),
+      req('outcome', 'Outcome', 'select', { section: '2. Result', options: [CLEAN, 'Deficiencies, not detained', DETAINED] }),
+      req('deficiencies', 'Number of deficiencies', 'number', { section: '2. Result' }),
+      f('deficiencyList', 'Deficiencies', 'table', {
+        section: '2. Result',
+        columns: [
+          { key: 'finding', label: 'Finding', type: 'text' },
+          { key: 'action', label: 'Action required', type: 'text' },
+          { key: 'dueDate', label: 'Due', type: 'date' },
+        ],
+      }),
+      req('remarks', 'Remarks of the inspector', 'textarea', { section: '2. Result' }),
+    ],
+    filledBy: QHSE_OFFICE,
+    reviewChain: ['qhse-manager', 'dpa'],
+  },
+  {
+    // Approved by the chain, then sent to the ships and signed there by each Master (circulars.ts).
+    key: 'safety-circular', side: 'office', departmentCode: 'QHS', category: 'Safety', code: 'CIR',
+    title: 'Safety circular', basis: 'sms', legalReference: 'ISM Code 7 and 11',
+    fields: [
+      req('title', 'Subject', 'text'),
+      req('priority', 'Priority', 'select', { options: ['For information', 'Urgent', 'Immediate action'] }),
+      req('instructions', 'Instructions for the Master and Chief Engineer', 'textarea'),
+    ],
+    filledBy: QHSE_OFFICE,
+    reviewChain: ['qhse-manager', 'dpa'],
   },
   {
     key: 'toolbox-talk', side: 'vessel', departmentCode: 'VSL', category: 'Safety', code: 'TBT',

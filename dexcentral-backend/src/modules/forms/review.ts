@@ -8,6 +8,7 @@
  */
 import type { Tx } from '../../db/pool.js';
 import type { RequestIdentity } from '../../shared/identity.js';
+import { SIGNS_ON_BOARD } from './circulars.js';
 import { loadViewer, visibleRecordsSql } from './access.js';
 
 interface Decidable {
@@ -76,7 +77,17 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
                        order by e.id desc limit 1), '00000000-0000-0000-0000-000000000000'::uuid) <> ${me}))
       order by r.submitted_at nulls last limit 200`, params,
   );
-  return rows.map((r) => ({
+  // Circulars the Master still has to sign as read on board.
+  const circulars = who.roleKey !== SIGNS_ON_BOARD ? [] : (await tx.query(
+    `select r.id, r.reference, t.title, r."values"->>'title' as subject, ves.name as vessel_name, cu.full_name as created_by_name, c.sent_at
+       from circular_receipts c
+       join form_records r on r.id = c.record_id
+       join form_templates t on t.id = r.template_id
+       join vessels ves on ves.id = c.vessel_id
+       join users cu on cu.id = r.created_by
+      where c.acknowledged_at is null and r.status = 'closed' and c.vessel_id = any($1)
+      order by c.sent_at limit 200`, [viewer.vessels ?? []])).rows;
+  return [...rows.map((r) => ({
     source: 'form' as const,
     id: r.id,
     ref: r.reference,
@@ -88,5 +99,8 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
     step: r.status === 'returned' ? 'Returned to you' : `${r.role_name} review, step ${r.waiting_step + 1} of ${r.steps}`,
     dueAt: null,
     overdue: false,
-  }));
+  })), ...circulars.map((r) => ({
+    source: 'form' as const, id: r.id, ref: r.reference, title: r.title, subject: r.subject, vesselName: r.vessel_name,
+    from: r.created_by_name, raisedAt: r.sent_at.toISOString(), step: 'Read and sign on board', dueAt: null, overdue: false,
+  }))];
 }
