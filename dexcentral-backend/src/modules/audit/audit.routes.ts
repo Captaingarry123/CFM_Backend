@@ -12,6 +12,7 @@ import { visibleVesselIds } from '../../shared/permissions.js';
 import { parse } from '../../shared/validation.js';
 import { listAudit } from './audit.service.js';
 import { assertContractAuditVisible } from '../contracts/contracts.routes.js';
+import { assertWorkflowAuditVisible } from '../workflow/workflow.routes.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -33,7 +34,11 @@ export function registerAuditRoutes(app: FastifyInstance, db: Db): void {
       } else if (q.entityType === 'contract') {
         await assertContractAuditVisible(tx, who, q.entityId);
       } else if (q.entityType === 'crew_member') {
-        if (who.departmentCode !== 'CRW' && !who.isClientAdmin) throw forbidden();
+        if (who.departmentCode !== 'CRW' && !who.isClientAdmin && !who.readsAllDepartments) throw forbidden();
+      } else if (q.entityType === 'workflow_record') {
+        await assertWorkflowAuditVisible(tx, who, q.entityId);
+      } else if (q.entityType === 'approval_rule') {
+        if (!who.isClientAdmin && !who.readsAllDepartments) throw forbidden();
       } else {
         throw forbidden('History for this kind of record is not available');
       }

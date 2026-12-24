@@ -5,7 +5,8 @@
  * - HR & Crewing staff: documents for the vessels they may see (fleet roles: all;
  *   crewing officers: their portfolio; superintendents: their team's).
  * - The crew member named on a document: their own documents only.
- * - Client administrators: all. Other departments: none, because documents carry wages.
+ * - Client administrators and Risk & Compliance (read-only): all. Other departments: none,
+ *   because documents carry wages.
  *
  * Who does what: see workflow.ts. Every create, edit and action is written to the
  * audit trail in the same transaction; GET /:id returns that trail as `history`.
@@ -29,8 +30,9 @@ const CREW_DEPT = 'CRW';
 const CREATORS = new Set(['crewing-officer']);
 const CREW_REGISTER_WRITERS = new Set(['crewing-officer', 'crewing-asst', 'crew-supt', 'crewing-manager']);
 
+/** May READ crewing records. Writes are checked per action by role, so Risk & Compliance stays read-only. */
 function isCrewingStaff(who: RequestIdentity) {
-  return who.departmentCode === CREW_DEPT || who.isClientAdmin;
+  return who.departmentCode === CREW_DEPT || who.isClientAdmin || who.readsAllDepartments;
 }
 
 // ------------------------------------------------------------------ mapping

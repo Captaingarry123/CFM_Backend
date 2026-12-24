@@ -6,6 +6,8 @@ export interface RequestIdentity {
   departmentCode: string;
   scope: 'fleet' | 'portfolio' | 'own_vessel';
   isClientAdmin: boolean;
+  /** Risk & Compliance roles: may read every department, change nothing outside workflows. */
+  readsAllDepartments: boolean;
   fullName: string;
   sessionId: string;
   requestId: string;
