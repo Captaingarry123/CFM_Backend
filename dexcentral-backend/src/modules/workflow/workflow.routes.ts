@@ -27,6 +27,7 @@ import { requireClientAdmin } from '../../shared/permissions.js';
 import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
+import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.routes.js';
 import {
   actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
   type ApprovalRule, type Ctx, type Owner, type WorkflowDef,
@@ -80,7 +81,7 @@ async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Pers
   }
   const { rows } = await tx.query<{ reports_to: string | null }>('select reports_to from roles where key = $1', [owner]);
   if (!rows[0]) throw badRequest(`Unknown role: ${owner}`);
-  if (!def.raiserMayDecide && owner === raiser.role && rows[0].reports_to) return { role: rows[0].reports_to, userId: null };
+  if (def.ownRequest && owner === raiser.role && rows[0].reports_to) return { role: rows[0].reports_to, userId: null };
   return { role: owner, userId: null };
 }
 
@@ -132,7 +133,7 @@ async function refusalFor(tx: Tx, who: RequestIdentity, r: Record<string, any>):
   const mineByName = r.owner_user_id === who.userId;
   if (r.owner_user_id ? !mineByName : r.owner_role !== who.roleKey) return 'This step is not yours';
   // A step given back to the raiser by name is theirs; any other step is never decided by the raiser.
-  if (r.raised_by === who.userId && !def.raiserMayDecide && !mineByName) return 'You cannot decide on your own request or declaration';
+  if (r.raised_by === who.userId && def.ownRequest && !mineByName) return 'You cannot decide on your own request or declaration';
   if (!mineByName && (r.excluded_deciders as string[]).includes(who.userId)) return 'You manage this party, so someone else must decide';
   const last = await tx.query<{ by_user: string; action: string }>(
     'select by_user, action from workflow_events where record_id = $1 order by id desc limit 1', [r.id]);
@@ -219,6 +220,24 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     })),
   }));
 
+  // People a task or escalation can go to: active shore staff of this client, names and roles only.
+  app.get('/api/v2/people', async (req) => {
+    const who = req.identity();
+    if (['VSL', 'EXT'].includes(who.departmentCode)) throw forbidden();
+    const q = parse(z.object({ search: z.string().trim().max(100).optional(), departmentCode: z.string().regex(/^[A-Z]{3}$/).optional() }), req.query);
+    return withContext(db, who, async (tx) => {
+      const { rows } = await tx.query(
+        `select u.id, u.full_name as "fullName", u.role_key as "roleKey", r.name as "roleName", r.department_code as "departmentCode", r.level
+           from users u join roles r on r.key = u.role_key
+          where u.status = 'active' and now() >= u.access_valid_from and (u.access_valid_until is null or now() < u.access_valid_until)
+            and r.department_code not in ('VSL', 'EXT') and not r.is_client_admin
+            and ($1::text is null or u.full_name ilike $1) and ($2::text is null or r.department_code = $2)
+          order by r.department_code, r.level, u.full_name limit 500`,
+        [q.search ? `%${q.search}%` : null, q.departmentCode ?? null]);
+      return { items: rows };
+    });
+  });
+
   app.post('/api/v2/workflow-records', async (req, reply) => {
     const who = req.identity();
     const body = parse(createSchema, req.body);
@@ -228,6 +247,8 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     const record = await withContext(db, who, async (tx) => {
       const raiser = (await person(tx, who.userId))!;
       if (def.code === 'RTA') await assertShoreRole(tx, data.ownerRole);
+      if (data.ownerRole && def.code === 'RRC') await assertShoreRole(tx, data.ownerRole);
+      await assertRegisterCodes(tx, data);
       if (SENIOR_TO_RAISER[def.code]) await assertSenior(tx, data[SENIOR_TO_RAISER[def.code]!], raiser);
       if (ASSIGNEE_FIELD[def.code]) {
         const a = await person(tx, data[ASSIGNEE_FIELD[def.code]!]);
@@ -244,7 +265,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       const step = def.first(ctx);
       const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, data);
       const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);
-      const excluded = [...(def.raiserMayDecide ? [] : [who.userId]), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
+      const excluded = [...(def.ownRequest ? [who.userId] : []), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
       const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: 'RSK', type: def.code });
       const { rows } = await tx.query(
         `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, owner_user_id, due_at, excluded_deciders, data)
@@ -305,6 +326,10 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
         const next = def.steps[verdict.to]!;
         owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser, data);
         due = dueAt(next.due, data, r.due_at);
+      }
+      // Side effects of a finished workflow, in the same transaction as the decision.
+      if (def.code === 'KCH' && verdict.ended === 'done' && verdict.outcome === 'approved') {
+        await applyApprovedLimitChange(tx, who, data, r.ref);
       }
       await tx.query(
         `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = $6,

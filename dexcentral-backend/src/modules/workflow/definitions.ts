@@ -20,8 +20,8 @@
  *   ESC  Escalation              raiser -> senior person acknowledges, resolves -> raiser confirms
  *
  * Who may never decide (enforced in workflow.routes.ts, whatever the roles say):
- *   - the person who raised the record, on any step not given back to them, unless
- *     raising is an instruction to others (RTA, TSK, ESC, KCH, RRP, RRC);
+ *   - the person who raised the record, when it is their own declaration or request
+ *     (GFT, BNK), on any step not given back to them;
  *   - the person who took the previous step, unless the step continues their own work
  *     (acknowledge then do);
  *   - anyone named in excluded_deciders, e.g. the buyer who manages the vendor.
@@ -62,7 +62,7 @@ export interface StepDef {
   label: string;
   owner: (c: Ctx) => Owner;
   /** Due time when the record enters the step. keep = leave the record's current due time. */
-  due?: { hours?: number; days?: number; fromData?: string; keep?: boolean };
+  due?: { hours?: number; days?: number; fromData?: string; keep?: boolean; from?: string };
   /** The same person may take this step right after the previous one (acknowledge, then do). */
   continuesPrevious?: boolean;
   actions: Record<string, ActionDef>;
@@ -80,11 +80,13 @@ export interface WorkflowDef {
   firstDue?: (c: Ctx) => StepDef['due'];
   steps: Record<string, StepDef>;
   /**
-   * true when raising is an instruction to others, not a request for oneself: the
-   * raiser may later verify someone else's work. Default false: the raiser never
-   * decides, and a step owned by the raiser's own role goes one level up.
+   * true when the record is the raiser's own declaration or request (a gift they
+   * received, a bank change they asked for): the raiser never decides it, and a step
+   * owned by the raiser's own role goes one level up. Default false: raising is
+   * starting work (R3 screening a party, R1 assigning an action), and the raiser
+   * may take later steps, subject to the previous-step rule.
    */
-  raiserMayDecide?: boolean;
+  ownRequest?: boolean;
   /** data fields holding a user id that must never decide (e.g. who manages the vendor). */
   excludeFromData?: string[];
 }
@@ -117,15 +119,16 @@ export function giftNeedsApproval(c: Ctx): boolean {
 
 export const WORKFLOWS: Record<string, WorkflowDef> = {
   RTA: {
-    code: 'RTA', name: 'Risk treatment action', raisers: [R1], raiserMayDecide: true,
+    code: 'RTA', name: 'Risk treatment action', raisers: [R1],
     data: z.object({
       ownerRole: z.string().min(2).max(60),
       riskId: z.string().trim().max(20).optional(),
       indicatorId: z.string().trim().max(20).optional(),
       priority: z.enum(['low', 'medium', 'high', 'critical']).default('medium'),
       action: text(2000),
+      measure: z.string().trim().max(1000).optional(),
       dueDate: day,
-    }),
+    }).strict(),
     first: () => 'implement',
     steps: {
       implement: {
@@ -163,7 +166,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   GFT: {
-    code: 'GFT', name: 'Gift, hospitality or interest declaration', raisers: null, ruleKey: 'gifts',
+    code: 'GFT', name: 'Gift, hospitality or interest declaration', raisers: null, ruleKey: 'gifts', ownRequest: true,
     data: z.object({
       declarationType: z.enum(['gift', 'hospitality', 'conflict-of-interest']),
       offeredBy: text(200),
@@ -172,7 +175,9 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       currency,
       accepted: z.boolean(),
       relationship: z.string().trim().max(500).optional(),
-    }).transform((d) => ({ ...d, conflict: d.declarationType === 'conflict-of-interest' })),
+      date: day.optional(),
+      openBusiness: z.boolean().optional(),
+    }).strict().transform((d) => ({ ...d, conflict: d.declarationType === 'conflict-of-interest' })),
     first: () => 'review',
     steps: {
       review: {
@@ -207,7 +212,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       country: z.string().trim().max(60).optional(),
       partyRef: z.string().trim().max(100).optional(),
       trigger: z.enum(['new-party', 'annual-rescreen', 'ownership-change', 'sanctions-update']).default('new-party'),
-    }),
+    }).strict(),
     first: () => 'screen',
     steps: {
       screen: {
@@ -250,10 +255,13 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       kind: z.enum(['request', 'breach']),
       description: text(4000),
       subjectName: z.string().trim().max(200).optional(),
-    }),
+      receivedOn: z.string().datetime({ offset: true }).optional(),
+      peopleAffected: z.number().int().min(0).max(1_000_000).optional(),
+    }).strict(),
     first: () => 'assess',
-    // A breach must be assessed with R1 within 72 hours of being reported; a request answered within 30 days.
-    firstDue: (c) => (c.data.kind === 'breach' ? { hours: 72 } : { days: 30 }),
+    // A breach must be assessed with R1 within 72 hours, a request answered within 30 days,
+    // counted from when it was received (not when it was typed in).
+    firstDue: (c) => (c.data.kind === 'breach' ? { hours: 72, from: 'receivedOn' } : { days: 30, from: 'receivedOn' }),
     steps: {
       assess: {
         label: 'Record and assess', owner: () => R3,
@@ -282,7 +290,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   BNK: {
-    code: 'BNK', name: 'Bank-detail change', raisers: null,
+    code: 'BNK', name: 'Bank-detail change', raisers: null, ownRequest: true,
     excludeFromData: ['managedBy'],
     data: z.object({
       partyType: z.enum(['vendor', 'crew']),
@@ -292,7 +300,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       newAccountMasked: z.string().trim().min(4).max(40)
         .refine((s) => (s.match(/\d/g) ?? []).length <= 4, 'Store only the last 4 digits, e.g. ****4821'),
       managedBy: z.string().uuid().optional(),
-    }),
+    }).strict(),
     first: () => 'verify',
     steps: {
       verify: {
@@ -309,8 +317,8 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   KCH: {
-    code: 'KCH', name: 'Indicator limit change', raisers: [R2], raiserMayDecide: true,
-    data: z.object({ indicatorId: z.string().trim().min(2).max(20), amber: z.number(), red: z.number(), rationale: text(2000) }),
+    code: 'KCH', name: 'Indicator limit change', raisers: [R2],
+    data: z.object({ indicatorId: z.string().trim().min(2).max(20), amber: z.number().nullable(), red: z.number(), rationale: text(2000) }).strict(),
     first: () => 'approve',
     steps: {
       approve: { label: 'Approve change', owner: () => R1, due: { days: 3 }, actions: { approve: { label: 'Approve', to: 'done', outcome: 'approved' }, return: RETURN(), reject: REJECT } },
@@ -319,18 +327,29 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   RRP: {
-    code: 'RRP', name: 'Monthly risk report', raisers: [R2], raiserMayDecide: true,
-    data: z.object({ period: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM'), summary: z.string().trim().max(8000).optional() }),
+    code: 'RRP', name: 'Monthly risk report', raisers: [R2],
+    data: z.object({
+      period: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM'),
+      summary: z.string().trim().max(8000).optional(),
+      keyMessages: z.string().trim().max(8000).optional(),
+      changes: z.string().trim().max(8000).optional(),
+      overdueActions: z.string().trim().max(8000).optional(),
+    }).strict(),
     first: () => 'publish',
     steps: {
-      publish: { label: 'Review and publish', owner: () => R1, due: { days: 3 }, actions: { publish: { label: 'Publish to the Managing Director', to: 'done', outcome: 'published' }, return: RETURN() } },
+      publish: { label: 'Review and publish', owner: () => R1, due: { days: 3 }, actions: { publish: { label: 'Publish to the Managing Director', to: 'done', outcome: 'published', values: z.object({ finalMessages: z.string().trim().max(8000).optional() }) }, return: RETURN() } },
       revise: reviseStep('publish'),
     },
   },
 
   RRC: {
-    code: 'RRC', name: 'Recommendation to the Risk & Compliance Manager', raisers: [R2, R3], raiserMayDecide: true,
-    data: z.object({ about: text(300), recommendation: text(4000), urgency: z.enum(['routine', 'soon', 'urgent']), riskId: z.string().trim().max(20).optional() }),
+    code: 'RRC', name: 'Recommendation to the Risk & Compliance Manager', raisers: [R2, R3],
+    data: z.object({
+      about: text(300), recommendation: text(4000), urgency: z.enum(['routine', 'soon', 'urgent']),
+      riskId: z.string().trim().max(20).optional(),
+      evidenceText: z.string().trim().max(8000).optional(),
+      ownerRole: z.string().min(2).max(60).optional(),
+    }).strict(),
     first: () => 'decide',
     steps: {
       decide: {
@@ -346,8 +365,13 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   TSK: {
-    code: 'TSK', name: 'Task', raisers: null, raiserMayDecide: true,
-    data: z.object({ task: text(2000), assigneeId: z.string().uuid(), dueDate: day }),
+    code: 'TSK', name: 'Task', raisers: null,
+    data: z.object({
+      task: text(2000), assigneeId: z.string().uuid(), dueDate: day,
+      priority: z.enum(['low', 'medium', 'high', 'critical']).default('medium'),
+      instructions: z.string().trim().max(8000).optional(),
+      relatedRef: z.string().trim().max(40).optional(),
+    }).strict(),
     first: () => 'acknowledge',
     steps: {
       acknowledge: {
@@ -372,8 +396,13 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   ESC: {
-    code: 'ESC', name: 'Escalation', raisers: null, raiserMayDecide: true,
-    data: z.object({ subject: text(300), why: text(4000), escalateToId: z.string().uuid(), relatedRef: z.string().trim().max(40).optional() }),
+    code: 'ESC', name: 'Escalation', raisers: null,
+    data: z.object({
+      subject: text(300), why: text(4000), escalateToId: z.string().uuid(),
+      relatedRef: z.string().trim().max(40).optional(),
+      priority: z.enum(['low', 'medium', 'high', 'critical']).default('medium'),
+      details: z.string().trim().max(8000).optional(),
+    }).strict(),
     first: () => 'acknowledge',
     steps: {
       acknowledge: {
@@ -453,5 +482,7 @@ export function dueAt(due: StepDef['due'] | undefined, data: Record<string, any>
     return v ? new Date(`${v}T23:59:59Z`) : null;
   }
   const ms = (due.hours ?? 0) * 3600_000 + (due.days ?? 0) * 86400_000;
-  return new Date(now.getTime() + ms);
+  // `from`: count from a time in the data (e.g. when a breach was received), else from now.
+  const start = due.from && data[due.from] ? new Date(data[due.from]) : now;
+  return new Date(start.getTime() + ms);
 }

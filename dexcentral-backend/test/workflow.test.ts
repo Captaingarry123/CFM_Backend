@@ -45,6 +45,10 @@ beforeAll(async () => {
   await user('Otto', 'ops-manager');
   await user('Bob', 'buyer');
   await user('Bella', 'buyer');
+  await user('Sailor', 'master');
+  expect((await call('Aylin', 'POST', '/api/v2/risk/register/load-starter')).statusCode).toBe(403);
+  const loaded = await call('Helena', 'POST', '/api/v2/risk/register/load-starter');
+  expect(loaded.json()).toEqual({ risks: 18, indicators: 44 });
 });
 afterAll(async () => { await env.close(); });
 
@@ -191,6 +195,47 @@ describe('returns, tasks and escalations', () => {
   });
 });
 
+describe('register, people and strict forms', () => {
+  it('the starter register loads once; brief additions wait for R1 sign-off', async () => {
+    expect((await call('Helena', 'POST', '/api/v2/risk/register/load-starter')).statusCode).toBe(409);
+    const inds = (await call('Kwame', 'GET', '/api/v2/risk/indicators')).json().items;
+    expect(inds.find((i: any) => i.code === 'K41')).toMatchObject({ riskCode: 'R17', amber: null, red: 1, status: 'proposed', value: null });
+    expect((await call('Olivia', 'GET', '/api/v2/risk/risks')).statusCode).toBe(403);
+    expect((await call('Kwame', 'PUT', '/api/v2/risk/risks/R17', { status: 'approved', reason: 'Signed off' })).statusCode).toBe(403);
+    expect((await call('Helena', 'PUT', '/api/v2/risk/risks/R17', { status: 'approved', reason: 'Signed off at risk committee' })).json().status).toBe('approved');
+  });
+
+  it('limits change only through an approved limit change', async () => {
+    expect((await call('Helena', 'PUT', '/api/v2/risk/indicators/K31', { amber: 1, reason: 'Trying to edit directly' })).statusCode).toBe(400);
+    expect((await raise('Kwame', 'KCH', { indicatorId: 'K99', amber: 1, red: 2, rationale: 'No such indicator' })).statusCode).toBe(400);
+    const rec = (await raise('Kwame', 'KCH', { indicatorId: 'K31', amber: 2, red: 4, rationale: 'Fleet average is lower than expected' })).json();
+    await act('Helena', rec.id, 'approve');
+    const k31 = (await call('Kwame', 'GET', '/api/v2/risk/indicators')).json().items.find((i: any) => i.code === 'K31');
+    expect(k31).toMatchObject({ amber: 2, red: 4, status: 'approved' });
+  });
+
+  it('R3 screens a party she raised herself', async () => {
+    const rec = (await raise('Aylin', 'SCR', { partyType: 'manning-agent', partyName: 'Example Manning Agency', trigger: 'annual-rescreen' })).json();
+    expect(rec.owner.role).toBe('compliance-officer');
+    expect(rec.myActions.map((a: any) => a.id)).toEqual(['clear', 'possible_match']);
+  });
+
+  it('unknown fields are refused, and the breach clock runs from when it was received', async () => {
+    const bad = await raise('Olivia', 'DPR', { kind: 'breach', description: 'Lost laptop with crew files', ownerKey: 'CRM' });
+    expect(bad.statusCode).toBe(400);
+    const received = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const rec = (await raise('Olivia', 'DPR', { kind: 'breach', description: 'Lost laptop with crew files', receivedOn: received, peopleAffected: 30 })).json();
+    expect(new Date(rec.dueAt).getTime()).toBe(new Date(received).getTime() + 72 * 3600_000);
+  });
+
+  it('shore staff can look up people to assign or escalate to; crew cannot', async () => {
+    const list = (await call('Helena', 'GET', '/api/v2/people?departmentCode=CRW')).json().items;
+    expect(list.map((p: any) => p.fullName)).toEqual(expect.arrayContaining(['Maria', 'Olivia']));
+    expect(Object.keys(list[0]).sort()).toEqual(['departmentCode', 'fullName', 'id', 'level', 'roleKey', 'roleName']);
+    expect((await call('Sailor', 'GET', '/api/v2/people')).statusCode).toBe(403);
+  });
+});
+
 describe('Risk & Compliance read every department but cannot edit', () => {
   it('can list contracts and crew, cannot create or edit them', async () => {
     const v = await call('admin', 'POST', '/api/v2/admin/vessels', { code: randomCode(), imo: randomImo(), name: 'MV Risk Test' });
@@ -204,7 +249,7 @@ describe('Risk & Compliance read every department but cannot edit', () => {
   });
 
   it('every step is in the audit trail', async () => {
-    const list = (await call('Kwame', 'GET', '/api/v2/workflow-records?workflow=SCR')).json();
+    const list = (await call('Kwame', 'GET', '/api/v2/workflow-records?workflow=SCR&status=done')).json();
     const audit = await call('Kwame', 'GET', `/api/v2/audit?entityType=workflow_record&entityId=${list.items[0].id}`);
     expect(audit.json().items.map((a: any) => a.action)).toEqual(['raise', 'clear']);
     expect((await call('Olivia', 'GET', `/api/v2/audit?entityType=workflow_record&entityId=${list.items[0].id}`)).statusCode).toBe(404);
