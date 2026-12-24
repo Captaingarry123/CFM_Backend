@@ -28,6 +28,13 @@ const act = (who: string, id: string, action: string, extra: Record<string, unkn
   call(who, 'POST', `/api/v2/workflow-records/${id}/actions`, { action, ...extra });
 const inboxIds = async (who: string) => (await call(who, 'GET', '/api/v2/inbox')).json().waitingForMe.map((r: any) => r.id);
 
+/** The administrator asks for new gift limits and the Managing Director confirms. */
+async function setGiftLimit(change: Record<string, unknown>) {
+  const rec = await raise('admin', 'APL', { change: { ruleKey: 'gifts', currency: 'USD', ...change }, reason: 'Company gift policy 2027' });
+  expect(rec.statusCode, rec.body).toBe(201);
+  expect((await act('Mina', rec.json().id, 'approve')).json().status).toBe('done');
+}
+
 const note = 'Checked and recorded in the file';
 const evidence = [{ name: 'photo-of-new-procedure.pdf' }];
 
@@ -44,6 +51,7 @@ beforeAll(async () => {
   await user('Theo', 'tech-director');
   await user('Otto', 'ops-manager');
   await user('Bob', 'buyer');
+  await user('Mina', 'md-director');
   await user('Bella', 'buyer');
   await user('Sailor', 'master');
   expect((await call('Aylin', 'POST', '/api/v2/risk/register/load-starter')).statusCode).toBe(403);
@@ -96,9 +104,7 @@ describe('gift declarations use the client\'s own limit', () => {
   });
 
   it('within the limit closes at review; above it goes to the approver', async () => {
-    expect((await call('Helena', 'PUT', '/api/v2/admin/approval-rules/gifts', { limitAmount: 250, reason: 'Company gift policy' })).statusCode).toBe(403);
-    const set = await call('admin', 'PUT', '/api/v2/admin/approval-rules/gifts', { limitAmount: 250, currency: 'USD', reason: 'Company gift policy 2027' });
-    expect(set.statusCode).toBe(200);
+    await setGiftLimit({ limitAmount: 250 });
     const small = (await raise('Olivia', 'GFT', gift(100))).json();
     expect((await act('Aylin', small.id, 'no_conflict', { values: { comment: 'No business with this agency' } })).json()).toMatchObject({ status: 'done', outcome: 'accepted' });
     const big = (await raise('Olivia', 'GFT', gift(300))).json();
@@ -113,7 +119,7 @@ describe('gift declarations use the client\'s own limit', () => {
     expect(own.owner.role).toBe('risk-compliance-manager'); // went one level up
     expect(await inboxIds('Ayse')).not.toContain(own.id);
 
-    await call('admin', 'PUT', '/api/v2/admin/approval-rules/gifts', { limitAmount: 0, approverRole: 'compliance-officer', reason: 'Testing approver role' });
+    await setGiftLimit({ limitAmount: 0, approverRole: 'compliance-officer' });
     const rec = (await raise('Olivia', 'GFT', gift(50))).json();
     await act('Aylin', rec.id, 'no_conflict', { values: { comment: 'No business with this agency' } });
     const self = await act('Aylin', rec.id, 'approve');

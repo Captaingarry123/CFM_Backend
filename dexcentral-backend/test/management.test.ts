@@ -158,17 +158,61 @@ describe('management workflows', () => {
       expect(await open('Finn', rec.id)).toBe(200);
     });
 
-    it('stop at the manager within the company\'s limit, and never compare currencies', async () => {
-      await call('admin', 'PUT', '/api/v2/admin/approval-rules/spending-requests', { limitAmount: 10000, currency: 'USD', approverRole: 'fleet-director', reason: 'Company approval policy' });
+    const change = (who: string, extra: Record<string, unknown>) =>
+      raise(who, 'APL', { change: { ruleKey: 'spending-unbudgeted', currency: 'USD', ...extra }, reason: 'Company approval policy' });
+    const rules = async (who: string) => (await call(who, 'GET', '/api/v2/admin/approval-rules')).json();
+    const unbudgeted = async () => (await rules('admin')).items.find((r: any) => r.key === 'spending-unbudgeted');
+
+    it('a new limit works only after the Managing Director confirms it', async () => {
+      expect((await change('Mina', { roleLimits: { 'tech-director': 10000 } })).statusCode).toBe(403);
+      expect((await call('Finn', 'GET', '/api/v2/admin/approval-rules')).statusCode).toBe(403);
+      expect((await rules('admin')).positions.map((p: any) => p.key).sort()).toEqual(['fleet-director', 'ops-manager', 'tech-director', 'tech-superintendent']);
+      const asked = await change('admin', { roleLimits: { 'tech-superintendent': 1000, 'tech-director': 10000 }, approverRole: 'fleet-director' });
+      expect(asked.statusCode, asked.body).toBe(201);
+      const rec = asked.json();
+      expect(rec).toMatchObject({ owner: { role: 'md-director' } });
+      expect(rec.data.figures).toContainEqual(expect.objectContaining({ label: 'Technical Director', value: 'USD 10,000 (now: No limit set)' }));
+      expect(await unbudgeted()).toMatchObject({ roleLimits: {}, waiting: { ref: rec.ref } });
+      expect((await change('admin', { roleLimits: {} })).statusCode).toBe(409);
+      expect((await act('admin', rec.id, 'approve')).statusCode).toBe(403);
+      expect((await act('Mina', rec.id, 'approve')).json().status).toBe('done');
+      expect(await unbudgeted()).toMatchObject({ roleLimits: { 'tech-director': 10000 }, approverRole: 'fleet-director', waiting: null });
+    });
+
+    it('stop at the manager within that manager\'s limit, and never compare currencies', async () => {
       const small = (await raise('Tara', 'MAR', request(9000), vessels[0])).json();
       expect((await act('Theo', small.id, 'approve')).json().status).toBe('done');
       const big = (await raise('Tara', 'MAR', request(10001), vessels[0])).json();
       expect((await act('Theo', big.id, 'approve')).json().owner.role).toBe('fleet-director');
       const euro = (await raise('Tara', 'MAR', request(9000, { currency: 'EUR' }), vessels[0])).json();
       expect((await act('Theo', euro.id, 'approve')).json().step).toBe('final');
+      const budgeted = (await raise('Tara', 'MAR', request(9000, { inBudget: true }), vessels[0])).json();
+      expect((await act('Theo', budgeted.id, 'approve')).json().step).toBe('final'); // no limit set in the budget yet
       const own = (await raise('Theo', 'MAR', request(50000))).json();
       expect((await act('Mina', own.id, 'approve')).json().status).toBe('done'); // no step after the Managing Director
-      await call('admin', 'PUT', '/api/v2/admin/approval-rules/spending-requests', { limitAmount: null, currency: 'USD', reason: 'Back to no limit' });
+    });
+
+    it('go to the next manager up whose own limit covers the amount, not to the top', async () => {
+      const rec = (await raise('Pete', 'MAR', request(5000))).json();
+      expect(rec.owner.role).toBe('tech-superintendent');
+      const up = (await act('Tara', rec.id, 'approve')).json();
+      expect(up).toMatchObject({ step: 'final', owner: { role: 'tech-director' } });
+      expect((await act('Theo', rec.id, 'approve')).json().status).toBe('done');
+    });
+
+    it('refuses limits that cannot work', async () => {
+      for (const bad of [{ roleLimits: { 'port-captain': 5 } }, { limitAmount: 5 }, { approverRole: 'finance-director' }, { approverRole: 'client-admin' },
+        { roleLimits: { 'tech-director': -1 } }, { ruleKey: 'nothing' }, { roleLimits: { 'tech-superintendent': 1000, 'tech-director': 10000 }, approverRole: 'fleet-director' }]) {
+        expect((await change('admin', bad)).statusCode, JSON.stringify(bad)).toBe(400);
+      }
+      const rec = (await change('admin', { roleLimits: { 'tech-director': 99999 } })).json();
+      expect((await act('Mina', rec.id, 'reject', { note: 'Too high for one person' })).json().status).toBe('rejected');
+      expect(await unbudgeted()).toMatchObject({ roleLimits: { 'tech-director': 10000 }, waiting: null });
+      const again = (await change('admin', { roleLimits: {} })).json(); // a finished change does not block the next
+      expect((await act('Mina', again.id, 'approve')).json().status).toBe('done');
+      const history = (await call('admin', 'GET', '/api/v2/audit?entityType=approval_rule&entityId=spending-unbudgeted')).json().items;
+      expect(history).toHaveLength(2);
+      expect(history[1].after['Technical Director']).toBe('No limit set');
     });
 
     it('only for vessels the requester is responsible for', async () => {
