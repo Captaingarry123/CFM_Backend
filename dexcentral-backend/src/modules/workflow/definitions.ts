@@ -1,20 +1,29 @@
 /**
- * The cross-department workflows from the Risk & Compliance brief (24 Dec 2026).
+ * The cross-department workflows from the Risk & Compliance brief (24 Dec 2026),
+ * matched to the R1–R3 screens' workflow catalogue (CFM_Frontend PR 6).
  *
- * Each workflow is a list of steps. A step is owned by a role (in any department),
- * has a due time, and offers actions that move the record to another step or end it.
+ * Each workflow is a list of steps. A step is owned by a role in any department, by
+ * the person who raised the record, or by one named person (tasks, escalations). It
+ * has a due time and offers actions. An action may carry a form (`values`, validated
+ * here) whose answers are merged into the record's data and kept in its history.
  * This file is pure rules, no database, so the rules can be read and tested on their own.
  *
- *   RTA  Risk treatment action   R1 assigns -> department owner implements (evidence) -> R1 verifies
+ *   RTA  Risk treatment action   R1 assigns -> owner implements (evidence) -> R1 verifies
  *   GFT  Gift / interest         R3 reviews -> R1 approves above the client's limit, or any conflict
- *   SCR  Sanctions / KYC check   R3 screens -> R1 decides a possible match
- *   DPR  Data protection         R3 handles a request (30 days) or a breach -> R1 decides (72 hours)
+ *   SCR  Sanctions / KYC check   R3 screens -> R1 decides a match (suspend / blacklist) -> R3 updates the record
+ *   DPR  Data protection         R3 records -> R1 reviews a breach (72 h clock) -> R3 responds and closes
  *   BNK  Bank-detail change      R3 verifies by call-back before anything is paid to the new account
+ *   KCH  Indicator limit change  R2 proposes -> R1 approves
+ *   RRP  Monthly risk report     R2 drafts -> R1 reviews and publishes
+ *   RRC  Recommendation          R2 or R3 recommends -> R1 decides
+ *   TSK  Task                    assigner -> assignee acknowledges, does it -> assigner verifies
+ *   ESC  Escalation              raiser -> senior person acknowledges, resolves -> raiser confirms
  *
  * Who may never decide (enforced in workflow.routes.ts, whatever the roles say):
- *   - the person who raised the record (their own declaration or request), except in
- *     RTA, where raising is R1's instruction to someone else;
- *   - the person who took the previous step (so nobody checks their own work);
+ *   - the person who raised the record, on any step not given back to them, unless
+ *     raising is an instruction to others (RTA, TSK, ESC, KCH, RRP, RRC);
+ *   - the person who took the previous step, unless the step continues their own work
+ *     (acknowledge then do);
  *   - anyone named in excluded_deciders, e.g. the buyer who manages the vendor.
  */
 import { z } from 'zod';
@@ -31,16 +40,19 @@ export interface Ctx {
   rule: ApprovalRule | null;
 }
 
-export type End = 'done' | 'rejected';
+/** Who owns a step: a role key, the raiser, or the user id held in a data field. */
+export type Owner = string | { raiser: true } | { userFromData: string };
 
 export interface ActionDef {
   label: string;
   to: string | ((c: Ctx) => string);
   /** Outcome stored on the record when this action ends it. */
-  outcome?: string;
+  outcome?: string | ((c: Ctx) => string);
   needsNote?: boolean;
   needsEvidence?: boolean;
-  /** Fields merged into the record's data. */
+  /** The step's form. Its answers are validated, merged into data and kept in history. */
+  values?: z.ZodObject<any>;
+  /** Fixed fields merged into the record's data. */
   sets?: Record<string, unknown>;
   /** Only offered when this holds (e.g. "escalate" only for a breach). */
   when?: (c: Ctx) => boolean;
@@ -48,9 +60,11 @@ export interface ActionDef {
 
 export interface StepDef {
   label: string;
-  owner: (c: Ctx) => string;
+  owner: (c: Ctx) => Owner;
   /** Due time when the record enters the step. keep = leave the record's current due time. */
   due?: { hours?: number; days?: number; fromData?: string; keep?: boolean };
+  /** The same person may take this step right after the previous one (acknowledge, then do). */
+  continuesPrevious?: boolean;
   actions: Record<string, ActionDef>;
 }
 
@@ -66,12 +80,12 @@ export interface WorkflowDef {
   firstDue?: (c: Ctx) => StepDef['due'];
   steps: Record<string, StepDef>;
   /**
-   * true when raising is an instruction, not a request for oneself: R1 assigns a risk
-   * action and later verifies someone else's work on it. Default false: the raiser
-   * never decides, and a step owned by the raiser's own role goes one level up.
+   * true when raising is an instruction to others, not a request for oneself: the
+   * raiser may later verify someone else's work. Default false: the raiser never
+   * decides, and a step owned by the raiser's own role goes one level up.
    */
   raiserMayDecide?: boolean;
-  /** data field holding a user id that must never decide (e.g. who manages the vendor). */
+  /** data fields holding a user id that must never decide (e.g. who manages the vendor). */
   excludeFromData?: string[];
 }
 
@@ -79,6 +93,18 @@ const text = (max: number) => z.string().trim().min(2).max(max);
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const money = z.number().nonnegative().max(100_000_000);
 const currency = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'Currency is a 3-letter code, e.g. USD');
+const RAISER = (): Owner => ({ raiser: true });
+
+/** Send back to the raiser, and the raiser's answers when it comes back. */
+const RETURN = (label = 'Return for more information'): ActionDef => ({ label, to: 'revise', needsNote: true });
+const REJECT: ActionDef = { label: 'Reject', to: 'rejected', outcome: 'rejected', needsNote: true };
+const reviseStep = (backTo: string, label = 'Answer and resubmit'): StepDef => ({
+  label: 'Returned to you', owner: RAISER, due: { days: 3 },
+  actions: {
+    resubmit: { label, to: backTo, needsNote: true },
+    withdraw: { label: 'Withdraw', to: 'rejected', outcome: 'withdrawn', needsNote: true },
+  },
+});
 
 /** A gift needs R1 (or the client's approver) unless the client has a limit and the value is within it. */
 export function giftNeedsApproval(c: Ctx): boolean {
@@ -95,6 +121,8 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
     data: z.object({
       ownerRole: z.string().min(2).max(60),
       riskId: z.string().trim().max(20).optional(),
+      indicatorId: z.string().trim().max(20).optional(),
+      priority: z.enum(['low', 'medium', 'high', 'critical']).default('medium'),
       action: text(2000),
       dueDate: day,
     }),
@@ -102,12 +130,32 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
     steps: {
       implement: {
         label: 'Implement risk action', owner: (c) => c.data.ownerRole, due: { fromData: 'dueDate' },
-        actions: { implemented: { label: 'Mark implemented', to: 'verify', needsNote: true, needsEvidence: true } },
+        actions: {
+          implemented: {
+            label: 'Mark implemented', to: 'verify', needsEvidence: true,
+            values: z.object({
+              result: z.enum(['implemented', 'partly-implemented']),
+              workDone: text(4000),
+              newDueDate: day.optional(),
+            }),
+          },
+          return: { label: 'Return to Risk & Compliance', to: 'reassign', needsNote: true },
+        },
+      },
+      reassign: {
+        label: 'Action returned by owner', owner: RAISER, due: { days: 3 },
+        actions: {
+          resend: {
+            label: 'Send again', to: 'implement', needsNote: true,
+            values: z.object({ ownerRole: z.string().min(2).max(60), action: text(2000), dueDate: day }).partial(),
+          },
+          cancel: { label: 'Cancel action', to: 'rejected', outcome: 'cancelled', needsNote: true },
+        },
       },
       verify: {
-        label: 'Verify risk action', owner: () => R1, due: { days: 7 },
+        label: 'Verify effectiveness', owner: RAISER, due: { days: 5 },
         actions: {
-          verified: { label: 'Verified', to: 'done', outcome: 'verified' },
+          verified: { label: 'Verified', to: 'done', outcome: 'verified', values: z.object({ effective: text(2000) }) },
           return: { label: 'Return to owner', to: 'implement', needsNote: true },
         },
       },
@@ -117,28 +165,35 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   GFT: {
     code: 'GFT', name: 'Gift, hospitality or interest declaration', raisers: null, ruleKey: 'gifts',
     data: z.object({
+      declarationType: z.enum(['gift', 'hospitality', 'conflict-of-interest']),
       offeredBy: text(200),
       description: text(2000),
       value: money,
       currency,
       accepted: z.boolean(),
       relationship: z.string().trim().max(500).optional(),
-    }),
+    }).transform((d) => ({ ...d, conflict: d.declarationType === 'conflict-of-interest' })),
     first: () => 'review',
     steps: {
       review: {
-        label: 'Review declaration', owner: () => R3, due: { days: 5 },
+        label: 'Review declaration', owner: () => R3, due: { days: 3 },
         actions: {
-          no_conflict: { label: 'No conflict', to: (c) => (giftNeedsApproval(c) ? 'approve' : 'done'), outcome: 'accepted' },
-          conflict: { label: 'Conflict: remove from related purchases', to: 'approve', needsNote: true, sets: { conflict: true } },
+          no_conflict: {
+            label: 'No conflict', to: (c) => (giftNeedsApproval(c) ? 'approve' : 'done'), outcome: 'accepted',
+            values: z.object({ comment: text(2000) }),
+          },
+          conflict: {
+            label: 'Conflict: remove from related purchases', to: 'approve', sets: { conflict: true },
+            values: z.object({ comment: text(2000), vendorRef: z.string().trim().max(100).optional() }),
+          },
+          return: RETURN(),
+          reject: REJECT,
         },
       },
+      revise: reviseStep('review'),
       approve: {
-        label: 'Approve declaration', owner: (c) => c.rule?.approverRole ?? R1, due: { days: 5 },
-        actions: {
-          approve: { label: 'Approve', to: 'done', outcome: 'approved' },
-          reject: { label: 'Reject', to: 'rejected', outcome: 'rejected', needsNote: true },
-        },
+        label: 'Approve declaration', owner: (c) => c.rule?.approverRole ?? R1, due: { days: 3 },
+        actions: { approve: { label: 'Approve', to: 'done', outcome: 'approved' }, return: RETURN(), reject: REJECT },
       },
     },
   },
@@ -151,21 +206,39 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       partyName: text(200),
       country: z.string().trim().max(60).optional(),
       partyRef: z.string().trim().max(100).optional(),
+      trigger: z.enum(['new-party', 'annual-rescreen', 'ownership-change', 'sanctions-update']).default('new-party'),
     }),
     first: () => 'screen',
     steps: {
       screen: {
         label: 'Screen party', owner: () => R3, due: { days: 2 },
         actions: {
-          clear: { label: 'Clear', to: 'done', outcome: 'clear', needsNote: true },
-          possible_match: { label: 'Possible match', to: 'decide', needsNote: true },
+          clear: {
+            label: 'Clear', to: 'done', outcome: 'clear',
+            values: z.object({ listsChecked: z.array(z.string().max(60)).min(1).max(20), nextScreening: day }),
+          },
+          possible_match: {
+            label: 'Possible or true match', to: 'decide',
+            values: z.object({ listsChecked: z.array(z.string().max(60)).min(1).max(20), matchDetails: text(4000) }),
+          },
         },
       },
       decide: {
-        label: 'Decide possible match', owner: () => R1, due: { days: 2 },
+        label: 'Decide on the match', owner: () => R1, due: { days: 1 },
         actions: {
-          false_positive: { label: 'False positive', to: 'done', outcome: 'clear', needsNote: true },
-          confirmed_match: { label: 'Confirmed match: block party', to: 'done', outcome: 'blocked', needsNote: true },
+          false_positive: { label: 'False positive: clear', to: 'update', sets: { decision: 'clear' }, values: z.object({ decisionReason: text(2000) }) },
+          suspend: { label: 'Suspend party', to: 'update', sets: { decision: 'suspended' }, values: z.object({ decisionReason: text(2000) }) },
+          blacklist: { label: 'Blacklist party', to: 'update', sets: { decision: 'blacklisted' }, values: z.object({ decisionReason: text(2000) }) },
+          return: { label: 'Return to Compliance Officer', to: 'screen', needsNote: true },
+        },
+      },
+      update: {
+        label: 'Update party record', owner: () => R3, due: { days: 1 },
+        actions: {
+          updated: {
+            label: 'Party record updated', to: 'done', outcome: (c) => c.data.decision,
+            values: z.object({ nextScreening: day.optional() }),
+          },
         },
       },
     },
@@ -178,24 +251,32 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       description: text(4000),
       subjectName: z.string().trim().max(200).optional(),
     }),
-    first: () => 'handle',
-    // A breach must reach a decision within 72 hours of being reported; a request within 30 days.
+    first: () => 'assess',
+    // A breach must be assessed with R1 within 72 hours of being reported; a request answered within 30 days.
     firstDue: (c) => (c.data.kind === 'breach' ? { hours: 72 } : { days: 30 }),
     steps: {
-      handle: {
-        label: 'Handle data protection case', owner: () => R3,
+      assess: {
+        label: 'Record and assess', owner: () => R3,
         actions: {
-          complete: { label: 'Request completed', to: 'done', outcome: 'completed', needsNote: true, when: (c) => c.data.kind === 'request' },
+          escalate: {
+            label: 'Send breach to Risk & Compliance Manager', to: 'review', when: (c) => c.data.kind === 'breach',
+            values: z.object({ breachRisk: z.enum(['low', 'medium', 'high']), containment: text(4000), recordsAffected: z.number().int().min(0).optional() }),
+          },
+          respond: { label: 'Respond and close', to: 'done', outcome: 'completed', when: (c) => c.data.kind === 'request', values: z.object({ outcome: text(2000) }) },
           refuse: { label: 'Refuse request', to: 'rejected', outcome: 'refused', needsNote: true, when: (c) => c.data.kind === 'request' },
-          escalate: { label: 'Send breach to Risk & Compliance Manager', to: 'decide', needsNote: true, when: (c) => c.data.kind === 'breach' },
         },
       },
-      decide: {
-        label: 'Decide on breach notification', owner: () => R1, due: { keep: true },
+      review: {
+        label: 'Review breach', owner: () => R1, due: { keep: true },
         actions: {
-          notified: { label: 'Authority notified', to: 'done', outcome: 'authority-notified', needsNote: true },
-          not_notifiable: { label: 'Not notifiable', to: 'done', outcome: 'not-notifiable', needsNote: true },
+          notify: { label: 'Notify the authority', to: 'respond', sets: { notification: 'authority-notified' }, needsNote: true },
+          no_notification: { label: 'Not notifiable', to: 'respond', sets: { notification: 'not-notifiable' }, needsNote: true },
+          return: { label: 'Return to Compliance Officer', to: 'assess', needsNote: true },
         },
+      },
+      respond: {
+        label: 'Respond and close', owner: () => R3, due: { days: 3 },
+        actions: { close: { label: 'Close', to: 'done', outcome: (c) => c.data.notification, values: z.object({ outcome: text(2000) }) } },
       },
     },
   },
@@ -217,40 +298,151 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
       verify: {
         label: 'Verify by call-back', owner: () => R3, due: { days: 2 },
         actions: {
-          verified: { label: 'Verified by call-back', to: 'done', outcome: 'verified', needsNote: true },
-          reject: { label: 'Reject change', to: 'rejected', outcome: 'rejected', needsNote: true },
+          verified: {
+            label: 'Verified by call-back', to: 'done', outcome: 'verified',
+            values: z.object({ calledNumber: z.string().trim().min(5).max(40), contactName: text(200), calledAt: z.string().datetime({ offset: true }) }),
+          },
+          reject: REJECT,
+        },
+      },
+    },
+  },
+
+  KCH: {
+    code: 'KCH', name: 'Indicator limit change', raisers: [R2], raiserMayDecide: true,
+    data: z.object({ indicatorId: z.string().trim().min(2).max(20), amber: z.number(), red: z.number(), rationale: text(2000) }),
+    first: () => 'approve',
+    steps: {
+      approve: { label: 'Approve change', owner: () => R1, due: { days: 3 }, actions: { approve: { label: 'Approve', to: 'done', outcome: 'approved' }, return: RETURN(), reject: REJECT } },
+      revise: reviseStep('approve'),
+    },
+  },
+
+  RRP: {
+    code: 'RRP', name: 'Monthly risk report', raisers: [R2], raiserMayDecide: true,
+    data: z.object({ period: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM'), summary: z.string().trim().max(8000).optional() }),
+    first: () => 'publish',
+    steps: {
+      publish: { label: 'Review and publish', owner: () => R1, due: { days: 3 }, actions: { publish: { label: 'Publish to the Managing Director', to: 'done', outcome: 'published' }, return: RETURN() } },
+      revise: reviseStep('publish'),
+    },
+  },
+
+  RRC: {
+    code: 'RRC', name: 'Recommendation to the Risk & Compliance Manager', raisers: [R2, R3], raiserMayDecide: true,
+    data: z.object({ about: text(300), recommendation: text(4000), urgency: z.enum(['routine', 'soon', 'urgent']), riskId: z.string().trim().max(20).optional() }),
+    first: () => 'decide',
+    steps: {
+      decide: {
+        label: 'Decide', owner: () => R1, due: { days: 2 },
+        actions: {
+          agree: { label: 'Agree', to: 'done', outcome: 'agreed', values: z.object({ comment: text(2000) }) },
+          decline: { label: 'Decline', to: 'done', outcome: 'declined', values: z.object({ comment: text(2000) }) },
+          return: RETURN(),
+        },
+      },
+      revise: reviseStep('decide'),
+    },
+  },
+
+  TSK: {
+    code: 'TSK', name: 'Task', raisers: null, raiserMayDecide: true,
+    data: z.object({ task: text(2000), assigneeId: z.string().uuid(), dueDate: day }),
+    first: () => 'acknowledge',
+    steps: {
+      acknowledge: {
+        label: 'Acknowledge', owner: () => ({ userFromData: 'assigneeId' }), due: { hours: 4 },
+        actions: {
+          acknowledge: { label: 'Acknowledge', to: 'do', values: z.object({ acknowledgement: z.string().trim().max(1000).optional() }) },
+          return: { label: 'Return to assigner', to: 'verify', needsNote: true },
+        },
+      },
+      do: {
+        label: 'Do and close out', owner: () => ({ userFromData: 'assigneeId' }), due: { fromData: 'dueDate' }, continuesPrevious: true,
+        actions: { close_out: { label: 'Close out', to: 'verify', values: z.object({ workDone: text(4000) }) } },
+      },
+      verify: {
+        label: 'Verify and close', owner: RAISER, due: { days: 2 },
+        actions: {
+          verified: { label: 'Verified and closed', to: 'done', outcome: 'done' },
+          return: { label: 'Return to assignee', to: 'do', needsNote: true },
+        },
+      },
+    },
+  },
+
+  ESC: {
+    code: 'ESC', name: 'Escalation', raisers: null, raiserMayDecide: true,
+    data: z.object({ subject: text(300), why: text(4000), escalateToId: z.string().uuid(), relatedRef: z.string().trim().max(40).optional() }),
+    first: () => 'acknowledge',
+    steps: {
+      acknowledge: {
+        label: 'Acknowledge', owner: () => ({ userFromData: 'escalateToId' }), due: { hours: 4 },
+        actions: { acknowledge: { label: 'Acknowledge', to: 'resolve', values: z.object({ acknowledgement: z.string().trim().max(1000).optional() }) } },
+      },
+      resolve: {
+        label: 'Resolve or decide', owner: () => ({ userFromData: 'escalateToId' }), due: { days: 2 }, continuesPrevious: true,
+        actions: {
+          resolve: { label: 'Resolve', to: 'confirm', values: z.object({ decision: text(300), resolution: text(4000) }) },
+          return: { label: 'Return for information', to: 'confirm', needsNote: true },
+          escalate_further: { label: 'Escalate further', to: 'acknowledge', needsNote: true, values: z.object({ escalateToId: z.string().uuid() }) },
+        },
+      },
+      confirm: {
+        label: 'Confirm resolution', owner: RAISER, due: { days: 1 },
+        actions: {
+          confirmed: { label: 'Confirm and close', to: 'done', outcome: 'resolved' },
+          reopen: { label: 'Not resolved', to: 'resolve', needsNote: true },
         },
       },
     },
   },
 };
 
+/** data fields whose user must be more senior than the raiser, checked when they are set. */
+export const SENIOR_TO_RAISER: Record<string, string> = { ESC: 'escalateToId' };
+/** data fields naming a person the raiser assigns work to. */
+export const ASSIGNEE_FIELD: Record<string, string> = { TSK: 'assigneeId' };
+
 export interface Verdict {
-  ok: true; to: string; ended: End | null; outcome: string | null; sets: Record<string, unknown> | null;
+  ok: true; to: string; ended: 'done' | 'rejected' | null; outcome: string | null; data: Record<string, any>; answers: Record<string, unknown>;
 }
-export interface Refusal { ok: false; status: 400 | 403 | 409; message: string }
+export interface Refusal { ok: false; status: 400 | 409; message: string; details?: unknown }
 
 /** Pure check of one action against the record's step. Who may act is checked by the caller. */
 export function decideStep(def: WorkflowDef, step: string, action: string, c: Ctx,
-  input: { note?: string; evidence?: unknown[] }): Verdict | Refusal {
+  input: { note?: string; evidence?: unknown[]; values?: unknown }): Verdict | Refusal {
   const s = def.steps[step];
   if (!s) return { ok: false, status: 409, message: 'This record is closed' };
   const a = s.actions[action];
   if (!a || (a.when && !a.when(c))) return { ok: false, status: 409, message: `"${action}" is not possible at step "${s.label}"` };
   if (a.needsNote && !(input.note && input.note.trim().length >= 5)) return { ok: false, status: 400, message: 'Please add a note (at least 5 characters)' };
   if (a.needsEvidence && !(input.evidence && input.evidence.length > 0)) return { ok: false, status: 400, message: 'Evidence is required for this step' };
-  const merged: Ctx = { ...c, data: { ...c.data, ...(a.sets ?? {}) } };
+  let answers: Record<string, unknown> = {};
+  if (a.values) {
+    const r = a.values.strict().safeParse(input.values ?? {});
+    if (!r.success) {
+      return { ok: false, status: 400, message: 'Some fields are missing or invalid',
+        details: r.error.issues.map((i) => ({ field: `values.${i.path.join('.')}`, message: i.message })) };
+    }
+    answers = Object.fromEntries(Object.entries(r.data as Record<string, unknown>).filter(([, v]) => v !== undefined));
+  } else if (input.values && Object.keys(input.values as object).length > 0) {
+    return { ok: false, status: 400, message: 'This step takes no form values' };
+  }
+  const data = { ...c.data, ...answers, ...(a.sets ?? {}) };
+  const merged: Ctx = { ...c, data };
   const to = typeof a.to === 'function' ? a.to(merged) : a.to;
-  const ended: End | null = to === 'done' || to === 'rejected' ? to : null;
-  return { ok: true, to, ended, outcome: ended ? (a.outcome ?? null) : null, sets: a.sets ?? null };
+  const ended = to === 'done' || to === 'rejected' ? to : null;
+  const outcome = ended ? (typeof a.outcome === 'function' ? a.outcome(merged) : (a.outcome ?? null)) : null;
+  return { ok: true, to, ended, outcome, data, answers };
 }
 
-/** Actions open at a step, for the screen to offer. */
+/** Actions open at a step, for the screen to offer, with the form fields each one takes. */
 export function actionsAt(def: WorkflowDef, step: string, c: Ctx) {
   const s = def.steps[step];
   if (!s) return [];
   return Object.entries(s.actions).filter(([, a]) => !a.when || a.when(c))
-    .map(([id, a]) => ({ id, label: a.label, needsNote: !!a.needsNote, needsEvidence: !!a.needsEvidence }));
+    .map(([id, a]) => ({ id, label: a.label, needsNote: !!a.needsNote, needsEvidence: !!a.needsEvidence, fields: a.values ? Object.keys(a.values.shape) : [] }));
 }
 
 export function dueAt(due: StepDef['due'] | undefined, data: Record<string, any>, current: Date | null, now = new Date()): Date | null {

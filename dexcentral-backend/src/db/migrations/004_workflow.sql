@@ -73,6 +73,8 @@ create table workflow_events (
   by_user     uuid not null references users(id),
   by_role     text not null,
   note        text,
+  -- The structured answers of the step's form (assessment, call-back contact, new date...).
+  answers     jsonb not null default '{}'::jsonb,
   evidence    jsonb not null default '[]'::jsonb,
   at          timestamptz not null default now()
 );

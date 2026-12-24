@@ -1,18 +1,18 @@
 /**
  * Shared workflow engine and the Live Inbox, for every portal.
  *
- *   GET  /api/v2/workflows                      the workflow definitions (steps, actions) for screens
+ *   GET  /api/v2/workflows                      the workflow definitions (steps, actions, form fields)
  *   POST /api/v2/workflow-records               raise a record: { workflow, title, vesselId?, data }
  *   GET  /api/v2/workflow-records               records I may see (?workflow=GFT&status=open)
  *   GET  /api/v2/workflow-records/:id           one record with its full history and my next actions
- *   POST /api/v2/workflow-records/:id/actions   { action, note?, evidence? }
+ *   POST /api/v2/workflow-records/:id/actions   { action, note?, values?, evidence? }
  *   GET  /api/v2/inbox                          waiting for me, and raised by me and still open
- *   GET  /api/v2/admin/approval-rules           the client's limits (client admin)
+ *   GET  /api/v2/admin/approval-rules           the client's limits (client admin, Risk & Compliance)
  *   PUT  /api/v2/admin/approval-rules/:key      set a limit and approver (client admin)
  *
- * Who sees a record: the person who raised it, people holding the role that owns its
- * current step, anyone who acted on it, Risk & Compliance (read-only everywhere) and
- * client administrators. Anyone else gets 404, so ids can't be probed.
+ * Who sees a record: the person who raised it, people who own its current step,
+ * anyone who acted on it, Risk & Compliance (read-only everywhere) and client
+ * administrators. Anyone else gets 404, so ids can't be probed.
  *
  * Every create and action is written to workflow_events and to the audit trail in
  * the same transaction.
@@ -27,9 +27,14 @@ import { requireClientAdmin } from '../../shared/permissions.js';
 import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
-import { actionsAt, decideStep, dueAt, WORKFLOWS, type ApprovalRule, type Ctx, type WorkflowDef } from './definitions.js';
+import {
+  actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
+  type ApprovalRule, type Ctx, type Owner, type WorkflowDef,
+} from './definitions.js';
 
 const ENTITY = 'workflow_record';
+
+interface Person { id: string; role: string; level: number; department: string }
 
 function defOf(code: string): WorkflowDef {
   const def = WORKFLOWS[code];
@@ -45,16 +50,38 @@ async function ruleFor(tx: Tx, def: WorkflowDef): Promise<ApprovalRule | null> {
   return r ? { limitAmount: r.limit_amount === null ? null : Number(r.limit_amount), currency: r.currency, approverRole: r.approver_role } : null;
 }
 
+/** An active user of this client (RLS) with their role, or null. */
+async function person(tx: Tx, id: unknown): Promise<Person | null> {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) return null;
+  const { rows } = await tx.query(
+    `select u.id, u.role_key, r.level, r.department_code from users u join roles r on r.key = u.role_key
+      where u.id = $1 and u.status = 'active' and now() >= u.access_valid_from
+        and (u.access_valid_until is null or now() < u.access_valid_until)`, [id]);
+  const u = rows[0];
+  return u ? { id: u.id, role: u.role_key, level: u.level, department: u.department_code } : null;
+}
+
+async function assertShoreRole(tx: Tx, role: unknown) {
+  const r = await tx.query(`select department_code from roles where key = $1`, [role]);
+  if (!r.rows[0] || ['EXT', 'VSL', 'ADM'].includes(r.rows[0].department_code)) throw badRequest('Choose a shore role as the action owner');
+}
+
 /**
- * The role that owns a step. If the person who raised the record holds that role
- * themselves (e.g. a Compliance Officer declaring their own gift), the step goes one
- * level up, to the role it reports to, so nobody reviews their own declaration.
+ * The owner of a step. A role-owned step whose role the raiser holds themselves
+ * (e.g. a Compliance Officer declaring their own gift) goes one level up, to the role
+ * it reports to, so nobody reviews their own declaration.
  */
-async function resolveOwner(tx: Tx, def: WorkflowDef, role: string, raiserRole: string): Promise<string> {
-  const { rows } = await tx.query<{ key: string; reports_to: string | null }>('select key, reports_to from roles where key = $1', [role]);
-  if (!rows[0]) throw badRequest(`Unknown role: ${role}`);
-  if (!def.raiserMayDecide && role === raiserRole && rows[0].reports_to) return rows[0].reports_to;
-  return role;
+async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Person, data: Record<string, any>) {
+  if (typeof owner === 'object' && 'raiser' in owner) return { role: raiser.role, userId: raiser.id };
+  if (typeof owner === 'object') {
+    const p = await person(tx, data[owner.userFromData]);
+    if (!p) throw badRequest('The person this goes to does not have an active login');
+    return { role: p.role, userId: p.id };
+  }
+  const { rows } = await tx.query<{ reports_to: string | null }>('select reports_to from roles where key = $1', [owner]);
+  if (!rows[0]) throw badRequest(`Unknown role: ${owner}`);
+  if (!def.raiserMayDecide && owner === raiser.role && rows[0].reports_to) return { role: rows[0].reports_to, userId: null };
+  return { role: owner, userId: null };
 }
 
 function toRecord(r: Record<string, any>) {
@@ -64,21 +91,26 @@ function toRecord(r: Record<string, any>) {
     status: r.status, outcome: r.outcome, title: r.title,
     vesselId: r.vessel_id, vesselName: r.vessel_name ?? null,
     raisedBy: { id: r.raised_by, name: r.raised_by_name },
-    owner: r.owner_role ? { role: r.owner_role, roleName: r.owner_role_name, userId: r.owner_user_id } : null,
+    owner: r.owner_role
+      ? { role: r.owner_role, roleName: r.owner_role_name, userId: r.owner_user_id, name: r.owner_user_name ?? null }
+      : null,
     dueAt: r.due_at ? r.due_at.toISOString() : null,
     overdue: r.status === 'open' && !!r.due_at && r.due_at.getTime() < Date.now(),
     data: r.data, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
   };
 }
 
-const SELECT = `select w.*, u.full_name as raised_by_name, v.name as vessel_name, ro.name as owner_role_name
+const SELECT = `select w.*, u.full_name as raised_by_name, v.name as vessel_name, ro.name as owner_role_name,
+    ou.full_name as owner_user_name
   from workflow_records w
   join users u on u.id = w.raised_by
+  left join users ou on ou.id = w.owner_user_id
   left join vessels v on v.id = w.vessel_id
   left join roles ro on ro.key = w.owner_role`;
 
 /** Records the user may see, as a SQL condition on alias w with the user id as $1 and role as $2. */
-const VISIBLE_SQL = `(w.raised_by = $1 or (w.status = 'open' and w.owner_role = $2)
+const VISIBLE_SQL = `(w.raised_by = $1 or w.owner_user_id = $1
+  or (w.status = 'open' and w.owner_role = $2 and w.owner_user_id is null)
   or exists (select 1 from workflow_events e where e.record_id = w.id and e.by_user = $1))`;
 
 function seesAll(who: RequestIdentity) {
@@ -96,13 +128,18 @@ async function loadVisible(tx: Tx, who: RequestIdentity, id: string, lock = fals
 /** Why this user may not act on the record's current step, or null if they may. */
 async function refusalFor(tx: Tx, who: RequestIdentity, r: Record<string, any>): Promise<string | null> {
   if (r.status !== 'open') return 'This record is closed';
-  if (r.owner_role !== who.roleKey || (r.owner_user_id && r.owner_user_id !== who.userId)) return 'This step is not yours';
-  if (r.raised_by === who.userId && !WORKFLOWS[r.workflow]?.raiserMayDecide) return 'You cannot decide on your own request or declaration';
-  if ((r.excluded_deciders as string[]).includes(who.userId)) return 'You manage this party, so someone else must decide';
+  const def = WORKFLOWS[r.workflow]!;
+  const mineByName = r.owner_user_id === who.userId;
+  if (r.owner_user_id ? !mineByName : r.owner_role !== who.roleKey) return 'This step is not yours';
+  // A step given back to the raiser by name is theirs; any other step is never decided by the raiser.
+  if (r.raised_by === who.userId && !def.raiserMayDecide && !mineByName) return 'You cannot decide on your own request or declaration';
+  if (!mineByName && (r.excluded_deciders as string[]).includes(who.userId)) return 'You manage this party, so someone else must decide';
   const last = await tx.query<{ by_user: string; action: string }>(
     'select by_user, action from workflow_events where record_id = $1 order by id desc limit 1', [r.id]);
   const prev = last.rows[0];
-  if (prev && prev.action !== 'raise' && prev.by_user === who.userId) return 'You took the previous step, so someone else must take this one';
+  if (prev && prev.action !== 'raise' && prev.by_user === who.userId && !def.steps[r.step]?.continuesPrevious) {
+    return 'You took the previous step, so someone else must take this one';
+  }
   return null;
 }
 
@@ -112,7 +149,7 @@ async function history(tx: Tx, id: string) {
   return rows.map((e) => ({
     action: e.action, fromStep: e.from_step, toStep: e.to_step,
     by: { id: e.by_user, name: e.full_name, role: e.by_role },
-    note: e.note, evidence: e.evidence, at: e.at.toISOString(),
+    note: e.note, values: e.answers, evidence: e.evidence, at: e.at.toISOString(),
   }));
 }
 
@@ -120,12 +157,20 @@ async function withDetail(tx: Tx, who: RequestIdentity, r: Record<string, any>) 
   const def = WORKFLOWS[r.workflow]!;
   const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def) };
   const refusal = await refusalFor(tx, who, r);
+  const ownsStep = r.status === 'open' && (r.owner_user_id ? r.owner_user_id === who.userId : r.owner_role === who.roleKey);
   return {
     ...toRecord(r),
     history: await history(tx, r.id),
     myActions: refusal ? [] : actionsAt(def, r.step, ctx),
-    whyNotMine: r.status === 'open' && r.owner_role === who.roleKey ? refusal : null,
+    whyNotMine: ownsStep ? refusal : null,
   };
+}
+
+/** Escalations go up: the person named must be more senior than the one passing it on. */
+async function assertSenior(tx: Tx, targetId: unknown, than: Person) {
+  const target = await person(tx, targetId);
+  if (!target) throw badRequest('The person this goes to does not have an active login');
+  if (target.id === than.id || target.level >= than.level) throw badRequest('Escalate to someone more senior');
 }
 
 const evidence = z.array(z.object({
@@ -143,6 +188,7 @@ const createSchema = z.object({
 const actionSchema = z.object({
   action: z.string().regex(/^[a-z_]{2,40}$/),
   note: z.string().trim().max(4000).optional(),
+  values: z.record(z.string(), z.unknown()).optional(),
   evidence: evidence.optional(),
 });
 
@@ -164,7 +210,11 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     items: Object.values(WORKFLOWS).map((w) => ({
       code: w.code, name: w.name, raisers: w.raisers,
       steps: Object.entries(w.steps).map(([key, s]) => ({
-        key, label: s.label, actions: Object.entries(s.actions).map(([id, a]) => ({ id, label: a.label, needsNote: !!a.needsNote, needsEvidence: !!a.needsEvidence })),
+        key, label: s.label,
+        actions: Object.entries(s.actions).map(([id, a]) => ({
+          id, label: a.label, needsNote: !!a.needsNote, needsEvidence: !!a.needsEvidence,
+          fields: a.values ? Object.keys(a.values.shape) : [],
+        })),
       })),
     })),
   }));
@@ -176,9 +226,15 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     if (def.raisers && !def.raisers.includes(who.roleKey)) throw forbidden(`Your role cannot raise a ${def.name}`);
     const data = parse(def.data, body.data) as Record<string, any>;
     const record = await withContext(db, who, async (tx) => {
-      if (def.code === 'RTA') {
-        const r = await tx.query(`select department_code from roles where key = $1`, [data.ownerRole]);
-        if (!r.rows[0] || ['EXT', 'VSL', 'ADM'].includes(r.rows[0].department_code)) throw badRequest('Choose a shore role as the action owner');
+      const raiser = (await person(tx, who.userId))!;
+      if (def.code === 'RTA') await assertShoreRole(tx, data.ownerRole);
+      if (SENIOR_TO_RAISER[def.code]) await assertSenior(tx, data[SENIOR_TO_RAISER[def.code]!], raiser);
+      if (ASSIGNEE_FIELD[def.code]) {
+        const a = await person(tx, data[ASSIGNEE_FIELD[def.code]!]);
+        if (!a || a.id === raiser.id) throw badRequest('Assign the task to another person with an active login');
+        if (raiser.department !== 'RSK' && !who.isClientAdmin && (a.department !== raiser.department || a.level < raiser.level)) {
+          throw badRequest('You can assign tasks only to people in your department at your level or below');
+        }
       }
       if (body.vesselId) {
         const v = await tx.query('select 1 from vessels where id = $1', [body.vesselId]);
@@ -186,18 +242,19 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       }
       const ctx: Ctx = { data, rule: await ruleFor(tx, def) };
       const step = def.first(ctx);
-      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), who.roleKey);
+      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, data);
       const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);
       const excluded = [...(def.raiserMayDecide ? [] : [who.userId]), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
       const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: 'RSK', type: def.code });
       const { rows } = await tx.query(
-        `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, due_at, excluded_deciders, data)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
-        [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner, due, excluded, data]);
+        `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, owner_user_id, due_at, excluded_deciders, data)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id`,
+        [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner.role, owner.userId, due, excluded, data]);
       const id = rows[0].id;
       await tx.query(
-        `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role) values ($1, $2, null, $3, 'raise', $4, $5)`,
-        [who.clientId, id, step, who.userId, who.roleKey]);
+        `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers)
+         values ($1, $2, null, $3, 'raise', $4, $5, $6)`,
+        [who.clientId, id, step, who.userId, who.roleKey, data]);
       await recordAudit(tx, who, { entityType: ENTITY, entityId: id, entityRef: ref, action: 'raise', after: { workflow: def.code, step, owner, data } });
       return withDetail(tx, who, await loadVisible(tx, who, id));
     });
@@ -234,29 +291,35 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       if (refusal) throw r.status !== 'open' ? new HttpError(409, refusal, 'conflict') : forbidden(refusal);
       const def = WORKFLOWS[r.workflow]!;
       const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def) };
-      const verdict = decideStep(def, r.step, body.action, ctx, { note: body.note, evidence: body.evidence });
-      if (!verdict.ok) throw new HttpError(verdict.status, verdict.message, verdict.status === 409 ? 'conflict' : 'bad_request');
-      const data = { ...r.data, ...(verdict.sets ?? {}) };
-      let owner: string | null = null;
+      const verdict = decideStep(def, r.step, body.action, ctx, { note: body.note, evidence: body.evidence, values: body.values });
+      if (!verdict.ok) throw new HttpError(verdict.status, verdict.message, verdict.status === 409 ? 'conflict' : 'bad_request', verdict.details);
+      const data = verdict.data;
+      if (def.code === 'RTA' && 'ownerRole' in verdict.answers) await assertShoreRole(tx, data.ownerRole);
+      const seniorField = SENIOR_TO_RAISER[def.code];
+      if (seniorField && seniorField in verdict.answers) await assertSenior(tx, data[seniorField], (await person(tx, who.userId))!);
+      let owner: { role: string | null; userId: string | null } = { role: null, userId: null };
       let due: Date | null = null;
       if (!verdict.ended) {
-        const raiser = await tx.query<{ role_key: string }>('select role_key from users where id = $1', [r.raised_by]);
+        const raiser = await person(tx, r.raised_by);
+        if (!raiser) throw badRequest('The person who raised this no longer has an active login; ask a client administrator');
         const next = def.steps[verdict.to]!;
-        owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser.rows[0]!.role_key);
+        owner = await resolveOwner(tx, def, next.owner({ ...ctx, data }), raiser, data);
         due = dueAt(next.due, data, r.due_at);
       }
       await tx.query(
-        `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = null,
-                due_at = $6, data = $7, updated_at = now() where id = $1`,
-        [id, verdict.ended ? r.step : verdict.to, verdict.ended ?? 'open', verdict.outcome, owner, due, data]);
+        `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = $6,
+                due_at = $7, data = $8, updated_at = now() where id = $1`,
+        [id, verdict.ended ? r.step : verdict.to, verdict.ended ?? 'open', verdict.outcome, owner.role, owner.userId, due, data]);
       await tx.query(
-        `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, note, evidence)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [who.clientId, id, r.step, verdict.ended ?? verdict.to, body.action, who.userId, who.roleKey, body.note ?? null, JSON.stringify(body.evidence ?? [])]);
+        `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, note, answers, evidence)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [who.clientId, id, r.step, verdict.ended ?? verdict.to, body.action, who.userId, who.roleKey, body.note ?? null,
+          JSON.stringify(verdict.answers), JSON.stringify(body.evidence ?? [])]);
       await recordAudit(tx, who, {
         entityType: ENTITY, entityId: id, entityRef: r.ref, action: body.action, reason: body.note ?? null,
-        before: { step: r.step, status: r.status, owner: r.owner_role },
-        after: { step: verdict.ended ? r.step : verdict.to, status: verdict.ended ?? 'open', owner, outcome: verdict.outcome },
+        before: { step: r.step, status: r.status, owner: r.owner_role, ownerUserId: r.owner_user_id },
+        after: { step: verdict.ended ? r.step : verdict.to, status: verdict.ended ?? 'open', owner: owner.role, ownerUserId: owner.userId,
+          outcome: verdict.outcome, values: verdict.answers },
       });
       return withDetail(tx, who, await loadVisible(tx, who, id));
     });
@@ -266,11 +329,12 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
     const who = req.identity();
     return withContext(db, who, async (tx) => {
       const mine = await tx.query(
-        `${SELECT} where w.status = 'open' and w.owner_role = $1 and (w.owner_user_id is null or w.owner_user_id = $2)
-            and not ($2 = any(w.excluded_deciders))
+        `${SELECT} where w.status = 'open'
+            and (w.owner_user_id = $2 or (w.owner_user_id is null and w.owner_role = $1 and not ($2 = any(w.excluded_deciders))))
           order by w.due_at nulls last, w.created_at limit 200`, [who.roleKey, who.userId]);
       const raised = await tx.query(
-        `${SELECT} where w.status = 'open' and w.raised_by = $1 order by w.updated_at desc limit 200`, [who.userId]);
+        `${SELECT} where w.status = 'open' and w.raised_by = $1 and w.owner_user_id is distinct from $1
+          order by w.updated_at desc limit 200`, [who.userId]);
       const waiting = mine.rows.map(toRecord);
       return {
         waitingForMe: waiting,
