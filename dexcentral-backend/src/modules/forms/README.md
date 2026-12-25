@@ -70,6 +70,12 @@ departure reports, the statement of facts, the cargo plan and the cargo watch lo
 breaks its own limits (under-keel clearance, GM, bending moment, draft at the berth) is refused.
 The Second and Third Officer read the plans once accepted and the other records once sent.
 
+`standing-orders` and `night-orders` (`orders.ts`) go out when the Master sends them. Each officer of the watch
+signs them as read; the signature is an `acknowledged` line in the history. Only the newest orders wait in the inbox.
+
+`ship-operations-forms.ts` holds stability, ballast water, dangerous goods, mooring, anchoring, bunkers, tank
+soundings and condition readings. `ballast-water-entry` is a copy, like the oil record entry.
+
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
 

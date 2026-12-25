@@ -10,6 +10,7 @@ import type { Tx } from '../../db/pool.js';
 import type { RequestIdentity } from '../../shared/identity.js';
 import { SIGNS_ON_BOARD } from './circulars.js';
 import { loadViewer, visibleRecordsSql } from './access.js';
+import { ORDER_TO_SIGN, ORDERS, signsOrders } from './orders.js';
 
 interface Decidable {
   id: string;
@@ -51,7 +52,7 @@ export interface InboxFormItem {
 
 /**
  * Form records waiting on this user, for GET /api/v2/inbox: to review, or their own
- * that came back for a correction. Same visibility as the forms hub, minus records the user may not decide (their own, or where
+ * that came back for a correction, or the Master's newest orders to sign as read. Same visibility as the forms hub, minus records the user may not decide (their own, or where
  * they took the previous step). Forms carry no due date yet, so none is overdue.
  */
 export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<InboxFormItem[]> {
@@ -62,6 +63,8 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
   const role = `$${params.length}`;
   params.push(who.userId);
   const me = `$${params.length}`;
+  params.push(ORDERS);
+  const toSign = signsOrders(who.roleKey) ? ORDER_TO_SIGN(me, `$${params.length}`) : `$${params.length}::text[] is null`;
   const { rows } = await tx.query(
     `select r.id, r.reference, r.status, r.submitted_at, r.waiting_step, t.title, r."values"->>'title' as subject,
             ves.name as vessel_name, cu.full_name as created_by_name, ro.name as role_name, cardinality(v.review_chain) as steps
@@ -71,7 +74,7 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
        join users cu on cu.id = r.created_by
        left join vessels ves on ves.id = r.vessel_id
        left join roles ro on ro.key = r.waiting_role
-      where ${vis} and ((r.status = 'returned' and r.created_by = ${me}) or (r.waiting_role = ${role} and r.created_by <> ${me}
+      where ${vis} and (${toSign} or (r.status = 'returned' and r.created_by = ${me}) or (r.waiting_role = ${role} and r.created_by <> ${me}
         and coalesce((select e.actor_user_id from form_record_events e
                        where e.record_id = r.id and e.action in ('submitted', 'accepted')
                        order by e.id desc limit 1), '00000000-0000-0000-0000-000000000000'::uuid) <> ${me}))
@@ -96,7 +99,7 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
     vesselName: r.vessel_name,
     from: r.created_by_name,
     raisedAt: r.submitted_at?.toISOString() ?? null,
-    step: r.status === 'returned' ? 'Returned to you' : `${r.role_name} review, step ${r.waiting_step + 1} of ${r.steps}`,
+    step: r.status === 'closed' ? 'Read and sign' : r.status === 'returned' ? 'Returned to you' : `${r.role_name} review, step ${r.waiting_step + 1} of ${r.steps}`,
     dueAt: null,
     overdue: false,
   })), ...circulars.map((r) => ({

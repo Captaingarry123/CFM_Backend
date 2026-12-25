@@ -34,6 +34,8 @@ import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.j
 import { checkPostedList } from './posted-lists.js';
 import { checkRestHours } from './rest-hours.js';
 import { reviewRefusal } from './review.js';
+import { isOrder, loadSignatures, signsOrders } from './orders.js';
+import { checkOperationsForm } from './ship-operations-forms.js';
 import { checkShipForm } from './ship-forms.js';
 import { attachFiles } from '../files/files.service.js';
 import { checkVoyageForm } from './voyage-forms.js';
@@ -268,6 +270,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkShipForm(rec.template.starterKey, rec.values);
       checkPostedList(rec.template.starterKey, rec.values);
       checkVoyageForm(rec.template.starterKey, rec.values);
+      checkOperationsForm(rec.template.starterKey, rec.values);
       const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
@@ -413,14 +416,24 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
     return result;
   });
 
-  /** The Master signs that a circular was read on board. */
+  /** The Master signs that a circular was read on board; an officer of the watch signs the Master's orders. */
   app.post('/api/v2/forms/records/:id/acknowledge', async (req) => {
     const who = actor(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
       const rec = await loadVisible(tx, viewer, id);
-      if (rec.template.starterKey !== CIRCULAR) throw badRequest('Only a circular is signed as read');
+      if (isOrder(rec.template.starterKey)) {
+        if (!signsOrders(who.roleKey)) throw forbidden('Only the officers of the watch sign the orders');
+        if (rec.status !== 'closed') throw conflict('These orders were withdrawn');
+        await tx.query('select 1 from form_records where id = $1 for update', [id]); // two clicks, one signature
+        const mine = (await loadSignatures(tx, id, rec.vessel!.id)).find((s) => s.userId === who.userId);
+        if (mine?.at) throw conflict('You already signed these orders');
+        await addEvent(tx, who, id, 'acknowledged', {});
+        await audit(tx, who, rec, 'acknowledge', undefined, { orders: rec.reference });
+        return { signatures: await loadSignatures(tx, id, rec.vessel!.id) };
+      }
+      if (rec.template.starterKey !== CIRCULAR) throw badRequest('Only a circular or orders are signed as read');
       if (who.roleKey !== SIGNS_ON_BOARD) throw forbidden('Only the Master signs for the ship');
       if (rec.status !== 'closed') throw conflict('This circular was withdrawn');
       const signed = await signOnBoard(tx, viewer, id);
@@ -468,6 +481,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         return { ...strip(rec), fields: rec.fields, history: [], raisedRecords: [], canEdit: false, canReview: false,
           receipts, canAcknowledge: canSign(viewer, rec.status, receipts), shipCopy: true };
       }
+      const signatures = isOrder(rec.template.starterKey) && rec.status === 'closed' ? await loadSignatures(tx, id, rec.vessel!.id) : [];
       const raised = await tx.query(`${SELECT} where r.raised_from_record_id = $1 and ${vis} order by r.created_at`, params);
       return {
         ...strip(rec),
@@ -476,7 +490,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         raisedRecords: raised.rows.map((r) => { const x = toRecord(r); return { id: x.id, reference: x.reference, title: x.template.title, status: x.status }; }),
         canEdit: rec.createdBy.id === who.userId && ['draft', 'returned'].includes(rec.status),
         canReview: (await reviewRefusal(tx, who, rec)) === null,
-        receipts, canAcknowledge: false, shipCopy: false,
+        receipts, signatures, canAcknowledge: signatures.some((s) => s.userId === who.userId && !s.at), shipCopy: false,
       };
     });
   });

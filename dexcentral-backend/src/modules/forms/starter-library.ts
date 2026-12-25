@@ -15,11 +15,14 @@
  *
  * The daily and engine-room forms of the ship are in starter-ship-forms.ts, its safety
  * and compliance records in starter-safety-forms.ts, the lists it posts in posted-lists.ts, its voyage and
- * cargo forms in voyage-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * cargo forms in voyage-forms.ts, the Master's orders in orders.ts, stability, mooring and bunkers in
+ * ship-operations-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
  * follows once Ganesh confirms it.
  */
 import { CLEAN, DETAINED, DRILL, INSPECTION } from './office-forms.js';
 import { ALL_RANKS, f, GARBAGE_CATEGORIES, OFFICERS, req, type StarterForm } from './starter-helpers.js';
+import { ORDER_FORMS } from './orders.js';
+import { OPERATIONS_FORMS } from './ship-operations-forms.js';
 import { POSTED_FORMS } from './posted-lists.js';
 import { SAFETY_FORMS } from './starter-safety-forms.js';
 import { SHIP_FORMS } from './starter-ship-forms.js';
@@ -356,5 +359,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
   ...SAFETY_FORMS,
   ...POSTED_FORMS,
   ...VOYAGE_FORMS,
+  ...ORDER_FORMS,
+  ...OPERATIONS_FORMS,
   ...TECHNICAL_FORMS,
 ];
