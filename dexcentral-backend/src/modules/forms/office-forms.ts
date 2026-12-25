@@ -13,7 +13,7 @@ const NEEDS_VESSEL = ['incident-report', 'incident-report-office', DRILL, INSPEC
 /** Their review passes over a shore position that nobody holds. */
 const PASSES_OVER_VACANT = [
   ...NEEDS_VESSEL, 'safety-circular', 'root-cause-analysis', 'noon-report', 'engine-noon-report', 'stores-requisition',
-  'crew-appraisal', 'certificate-renewal', 'non-conformity-vessel',
+  'crew-appraisal', 'certificate-renewal', 'non-conformity-vessel', 'safety-meeting',
 ];
 /** When it happened. Only for forms filled in online: a ship's clock may be wrong. */
 const HAPPENED_AT: Record<string, string> = { 'incident-report-office': 'occurredAt', [DRILL]: 'heldAt', [INSPECTION]: 'inspectedAt' };

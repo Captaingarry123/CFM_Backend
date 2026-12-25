@@ -137,6 +137,70 @@ describe('ship forms', () => {
   });
 });
 
+describe('safety and compliance forms', () => {
+  const history = async (id: string) => (await open('master', id)).body.history.map((h: any) => h.comment).join(' ');
+  const monday = (weeksAgo: number) => {
+    const d = new Date(Date.now() - weeksAgo * 7 * 86_400_000);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  };
+  const after = (date: string, days: number) => new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
+
+  it('a week of rest hours is checked, sent once, and a short rest needs a reason', async () => {
+    const week = { weekStarting: monday(3), work: [{ date: monday(3), from: '08:00', to: '17:00' }], correct: true };
+    const res = await send('welder', 'rest-hours', week);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.waitingOn.roleKey).toBe('master');
+    expect(await history(res.body.id)).toMatch(/Meets the minimum.*not checked/);
+    expect((await send('welder', 'rest-hours', week)).status).toBe(409);
+    expect((await send('welder', 'rest-hours', { ...week, weekStarting: after(monday(3), 1) })).status).toBe(400);
+    expect((await send('welder', 'rest-hours', { weekStarting: monday(0), correct: true })).status).toBe(new Date().getUTCDay() === 0 || new Date().getUTCDay() === 6 ? 200 : 400);
+  });
+
+  it('rest is also checked across two weeks', async () => {
+    const [first, second] = [monday(3), monday(2)];
+    expect((await send('cook-steward', 'rest-hours', { weekStarting: first, correct: true, work: [{ date: after(first, 6), from: '10:00', to: '00:00' }] })).status).toBe(200);
+    const next = { weekStarting: second, correct: true, work: [{ date: second, from: '03:00', to: '09:00' }] };
+    const refused = await send('cook-steward', 'rest-hours', next);
+    expect(refused.status).toBe(400);
+    expect(refused.body.message).toMatch(/less than 10 hours/);
+    const res = await send('cook-steward', 'rest-hours', { ...next, reason: 'Stores loaded at night' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await history(res.body.id)).toMatch(/Below the minimum hours of rest/);
+  });
+
+  it('a hygiene checklist with a No needs an explanation', async () => {
+    const items = tpl['galley-hygiene'].version.fields.find((x: any) => x.key === 'checks').options as string[];
+    const values = { date: '2026-12-20', checks: Object.fromEntries(items.map((o, i) => [o, i ? 'yes' : 'no'])) };
+    expect((await send('cook-steward', 'galley-hygiene', values)).status).toBe(400);
+    expect((await send('cook-steward', 'galley-hygiene', { ...values, action: 'Cleaned again' })).status).toBe(200);
+  });
+
+  it('equipment that is not in order needs an action', async () => {
+    const values = { date: '2026-12-20', group: 'Fire-fighting equipment', interval: 'Weekly', items: [{ item: 'Extinguisher 4', location: 'Galley', condition: 'Missing' }] };
+    expect((await send('chief-officer', 'safety-equipment-inspection', values)).status).toBe(400);
+    expect((await send('chief-officer', 'safety-equipment-inspection', { ...values, action: 'Spare put in place' })).status).toBe(200);
+  });
+
+  it('a security log is closed to the other heads of department', async () => {
+    const res = await send('chief-officer', 'security-log', { at: ago(1), type: 'Security round', level: '1', entry: 'Gangway checked' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await open('chief-engineer', res.body.id)).status).toBe(404);
+    expect((await open('master', res.body.id)).status).toBe(200);
+  });
+
+  it('garbage needs a quantity, and a list shows only the forms asked for, without drafts', async () => {
+    const entry = (quantityM3: number) => ({
+      at: ago(1), operation: 'Incinerated', position: 'At sea', inOfficialBook: true, garbage: [{ category: 'A Plastics', quantityM3 }],
+    });
+    expect((await send('cook-steward', 'garbage-record-entry', entry(0))).status).toBe(400); // leaves a draft
+    expect((await send('cook-steward', 'garbage-record-entry', entry(0.2))).body.waitingOn.roleKey).toBe('chief-officer');
+    const list = await api('cook-steward', 'GET', '/api/v2/forms/records?starterKeys=garbage-record-entry,garbage-handover-receipt&sent=true');
+    expect(list.body.items.map((r: any) => r.template.starterKey)).toEqual(['garbage-record-entry']);
+    expect((await api('welder', 'GET', '/api/v2/forms/records?starterKeys=garbage-record-entry&sent=true')).body.total).toBe(0);
+  });
+});
+
 describe('technical office forms', () => {
   it('a job order goes to the first position that is held, and never to the ship', async () => {
     const res = await send('port-engineer', 'technical-job-order', jobOrder);

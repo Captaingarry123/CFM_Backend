@@ -31,6 +31,7 @@ import { checkValues, type FieldDef } from './fields.js';
 import { canSign, CIRCULAR, isShipCopy, loadReceipts, sendToShips, SIGNS_ON_BOARD, signOnBoard } from './circulars.js';
 import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, lockIncidents } from './incidents.js';
 import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.js';
+import { checkRestHours } from './rest-hours.js';
 import { reviewRefusal } from './review.js';
 import { checkShipForm } from './ship-forms.js';
 
@@ -251,6 +252,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkValues(rec.fields, rec.values as Record<string, unknown>, true);
       checkOfficeForm(rec.template.starterKey, rec.values);
       checkShipForm(rec.template.starterKey, rec.values);
+      const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
         : null;
@@ -276,7 +278,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
           [id, reference, step, rec.reviewChain[step], who.deviceTime],
         );
       }
-      await addEvent(tx, who, id, 'submitted', { comment: [body.comment, notRepeated].filter(Boolean).join('\n') || null });
+      await addEvent(tx, who, id, 'submitted', { comment: [body.comment, notRepeated, restHours].filter(Boolean).join('\n') || null });
       await noteSkipped(tx, who, id, skipped);
       if (step === -1) {
         await addEvent(tx, who, id, 'closed', { comment: 'No review needed for this form' });
@@ -482,6 +484,10 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       /** Sent forms I wrote, took a step on or was sent, or that my position reviews. For the Live Inbox. */
       involvesMe: z.enum(['true', 'false']).optional(),
       open: z.enum(['true', 'false']).optional(),
+      /** Starter form keys, separated by commas. For a portal screen that shows one kind of record. */
+      starterKeys: z.string().regex(/^[a-z0-9,-]{1,600}$/).optional(),
+      /** Leaves out drafts, and drafts cancelled before they were sent. */
+      sent: z.enum(['true', 'false']).optional(),
     }), req.query);
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
@@ -507,6 +513,8 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         params.push(who.roleKey);
         where.push(`r.submitted_at is not null and (${involved} or $${params.length} = any(v.review_chain))`);
       }
+      if (q.starterKeys) add('t.starter_key = any(?::text[])', q.starterKeys.split(','));
+      if (q.sent) where.push(`r.submitted_at is ${q.sent === 'true' ? 'not ' : ''}null`);
       if (q.open) where.push(`${q.open === 'true' ? '' : 'not '}(r.status in ('submitted', 'under_review', 'returned'))`);
       const whereSql = `where ${where.join(' and ')}`;
       const total = await tx.query<{ n: string }>(

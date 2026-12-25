@@ -21,3 +21,10 @@ export const ALL_RANKS = [...OFFICERS, 'bosun', 'ab-os', 'oiler-wiper', 'cook-st
 export const f = (key: string, label: string, type: FieldDef['type'], extra: Partial<FieldDef> = {}): FieldDef =>
   ({ key, label, type, required: false, ...extra }) as FieldDef;
 export const req = (key: string, label: string, type: FieldDef['type'], extra: Partial<FieldDef> = {}) => f(key, label, type, { ...extra, required: true });
+
+/** MARPOL Annex V garbage categories, as listed in the Garbage Record Book. */
+export const GARBAGE_CATEGORIES = [
+  'A Plastics', 'B Food wastes', 'C Domestic wastes', 'D Cooking oil', 'E Incinerator ashes', 'F Operational wastes',
+  'G Animal carcass(es)', 'H Fishing gear', 'I E-waste', 'J Cargo residues (not harmful to the marine environment)',
+  'K Cargo residues (harmful to the marine environment)',
+];
