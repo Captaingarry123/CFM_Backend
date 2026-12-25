@@ -3,14 +3,14 @@
  * contradict each other, and records about a person that stay private on board.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ago, ahead, as, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
+import { ago, ahead, as, evidenceFrom, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
 
 let env: TestEnv;
 let admin: string;
 let vessel: string;
 const tok: Record<string, string> = {};
 const tpl: Record<string, any> = {};
-const SHIP = ['master', 'chief-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'cook-steward', 'welder'];
+const SHIP = ['master', 'chief-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'cook-steward', 'welder', 'third-officer'];
 
 async function api(who: string, method: 'GET' | 'POST', url: string, payload?: unknown) {
   const res = await env.app.inject({ method, url, headers: as(who === 'admin' ? admin : tok[who]!), payload: payload as any });
@@ -60,8 +60,9 @@ beforeAll(async () => {
     await o.query(`select set_config('app.client_id', $1, true)`, [c.clientId]);
     const areas = ['CRW', 'TEC', 'MAR', 'QHS', 'VET', 'PUR', 'FIN', 'WHS'];
     for (const [i, who] of [...SHIP, 'port-engineer'].entries()) {
-      await o.query(`insert into vessel_assignments (client_id, vessel_id, area_code, user_id, kind, valid_from)
-        values ($1, $2, $3, $4, 'primary', now() - interval '1 day')`, [c.clientId, vessel, areas[i], ids[who]]);
+      await o.query(`insert into vessel_assignments (client_id, vessel_id, area_code, user_id, valid_from, kind, covering_for_user_id, reason)
+        values ($1, $2, $3, $4, now() - interval '1 day', $5, $6, $7)`,
+      [c.clientId, vessel, areas[i % areas.length], ids[who], ...(i < areas.length ? ['primary', null, null] : ['cover', ids.dpa, 'On leave'])]);
     }
     await o.query('commit');
   } finally { o.release(); }
@@ -123,9 +124,19 @@ describe('ship forms', () => {
     const risk = (score: number) => ({ activity: 'Mooring', location: 'Forecastle', date: '2026-12-20', acceptable: true, hazards: [{ hazard: 'Snap back', likelihood: 2, severity: score }] });
     expect((await send('chief-officer', 'risk-assessment-ship', risk(9))).status).toBe(400);
     expect((await send('chief-officer', 'risk-assessment-ship', risk(4))).status).toBe(200);
-    const cert = { certificate: 'STCW basic safety', number: 'X1', issuedBy: 'Panama', issuedOn: '2026-12-01', expiresOn: '2025-12-01' };
+    const [{ fileId }] = await evidenceFrom(env.app, tok['third-engineer']!, 'stcw.pdf') as [{ fileId: string }];
+    const cert = { certificate: 'STCW basic safety', number: 'X1', issuedBy: 'Panama', issuedOn: '2026-12-01', expiresOn: '2025-12-01', scan: [{ fileId, name: 'any' }] };
     expect((await send('third-engineer', 'certificate-renewal', cert)).status).toBe(400);
     const res = await send('third-engineer', 'certificate-renewal', { ...cert, expiresOn: '2031-12-01' });
+    // The scan is private until it is sent, then opens for whoever reads the record, under its real name.
+    expect(res.body.values.scan).toEqual([{ fileId, name: 'stcw.pdf', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    const file = async (who: string) => (await env.app.inject({ method: 'GET', url: `/api/v2/files/${fileId}`, headers: as(tok[who]!) })).statusCode;
+    expect([await file('master'), await file('cook-steward')]).toEqual([200, 404]);
+    // A returned form is sent again with the same file, and nobody can use the file of somebody else.
+    await act('master', res.body.id, 'return', { comment: 'Unclear number' });
+    expect((await act('third-engineer', res.body.id, 'submit')).status).toBe(200);
+    expect((await send('welder', 'certificate-renewal', { ...cert, expiresOn: '2031-12-01' })).status).toBe(400);
+    expect((await send('third-engineer', 'certificate-renewal', { ...cert, expiresOn: '2031-12-01', scan: [] })).status).toBe(400);
     await act('master', res.body.id, 'accept');
     expect((await open('crewing-officer', res.body.id)).status).toBe(404); // sees only the vessels in their portfolio
   });
@@ -245,5 +256,83 @@ describe('lists the ship posts', () => {
     expect(short.body.message).toMatch(/B. Lee, at sea: less than 10 hours of rest/);
     expect((await send('chief-officer', 'watch-schedule-deck', schedule({ watch1From: '06:00' }))).status).toBe(400);
     expect((await send('chief-officer', 'watch-schedule-deck', schedule({}))).status).toBe(400);
+  });
+});
+
+describe('voyage and cargo', () => {
+  const all = (key: string, field: string, first = 'yes') => Object.fromEntries(
+    (tpl[key].version.fields.find((x: any) => x.key === field).options as string[]).map((o, i) => [o, i ? 'yes' : first]));
+  const leg = { waypoint: 'Pilot station', position: "25°10'N 056°22'E", course: 90, distance: 40, speed: 12, ukc: 8, fixing: 'GNSS and radar, 15 min' };
+  const plan = (extra = {}) => ({
+    voyageNumber: '26-114', fromPort: 'Fujairah', toPort: 'Mumbai', departure: ahead(5), eta: ahead(100), distance: 1150, draftForward: 9.1, draftAft: 9.6,
+    minUkc: 2, legs: [leg], contingency: 'Anchorage B', appraisal: all('voyage-plan', 'appraisal'), ...extra,
+  });
+  const step = { space: 'Hold 1', quantity: 4000, ballast: 'Tank 1 out', draftForward: 7, draftAft: 7.5, bending: 62, shear: 48 };
+  const cargo = (extra = {}) => ({
+    port: 'Mumbai', berth: 'BPT 4', operation: 'Loading', stowage: [{ space: 'Hold 1', cargo: 'Wheat', quantity: 8000 }], steps: [step],
+    gm: 2.1, gmRequired: 0.15, maxDraft: 10, stopSignal: 'VHF 14', terminalPerson: 'R. Shah', agreed: true, ...extra,
+  });
+  const log = (extra = {}) => ({
+    port: 'Mumbai, BPT 4', operation: 'Loading', from: ago(6), to: ago(2), quantities: [{ space: 'Hold 1', cargo: 'Wheat', moved: 900, total: 2100 }],
+    draftForward: 6, draftAft: 6.8, checks: all('cargo-log', 'checks'), ...extra,
+  });
+  const arrival = (extra = {}) => ({ port: 'Mumbai', endOfPassage: ago(5), draftForward: 9, draftAft: 9.4, fuel: [{ type: 'VLSFO', remaining: 410 }], ...extra });
+  const facts = (events: unknown[]) => ({ port: 'Mumbai', berth: 'BPT 4', operation: 'Loading', events, signedByAgent: true });
+
+  it('officers of the watch read a voyage plan once the Master accepted it, the cook never', async () => {
+    const res = await send('chief-officer', 'voyage-plan', plan());
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await open('third-officer', res.body.id)).status).toBe(404);
+    expect((await act('master', res.body.id, 'accept')).body.status).toBe('closed');
+    expect((await open('third-officer', res.body.id)).status).toBe(200);
+    expect((await open('cook-steward', res.body.id)).status).toBe(404);
+  });
+
+  it('a voyage plan below its own under-keel clearance, or with something unsettled, is refused', async () => {
+    const refused = async (extra: object) => (await send('chief-officer', 'voyage-plan', plan(extra))).body.message;
+    expect(await refused({ legs: [leg, { ...leg, ukc: 1.4 }] })).toMatch(/Leg 2, Pilot station: the under-keel clearance of 1.4 m/);
+    expect(await refused({ legs: [{ ...leg, fixing: '' }] })).toMatch(/Leg 1/);
+    expect(await refused({ eta: ahead(1) })).toMatch(/arrive after/);
+    expect(await refused({ appraisal: all('voyage-plan', 'appraisal', 'no') })).toMatch(/Settle this/);
+    expect((await send('third-officer', 'voyage-plan', plan())).status).toBe(403);
+  });
+
+  it('a cargo plan over a limit, or not agreed with the terminal, is refused', async () => {
+    const refused = async (extra: object) => (await send('chief-officer', 'cargo-plan', cargo(extra))).body.message;
+    expect((await send('chief-officer', 'cargo-plan', cargo())).body.waitingOn.roleKey).toBe('master');
+    expect(await refused({ agreed: false })).toMatch(/terminal representative/);
+    expect(await refused({ gm: 0.1 })).toMatch(/GM of 0.1 m/);
+    expect(await refused({ steps: [step, { ...step, bending: -104 }] })).toMatch(/Step 2: the bending moment/);
+    expect(await refused({ steps: [{ ...step, draftAft: 10.2 }] })).toMatch(/deeper than the 10 m/);
+  });
+
+  it('the next watch reads a cargo log as soon as it is sent, and its totals must add up', async () => {
+    const res = await send('chief-officer', 'cargo-log', log());
+    expect(res.body.status, JSON.stringify(res.body)).toBe('closed');
+    const mine = await send('third-officer', 'cargo-log', log());
+    expect(mine.body.waitingOn.roleKey).toBe('chief-officer');
+    expect((await open('third-officer', res.body.id)).status).toBe(200);
+    expect((await open('welder', res.body.id)).status).toBe(404);
+    expect((await send('third-officer', 'cargo-log', log({ quantities: [{ space: 'Hold 1', moved: 900, total: 200 }] }))).body.message).toMatch(/total so far/);
+    expect((await send('third-officer', 'cargo-log', log({ checks: all('cargo-log', 'checks', 'no') }))).body.message).toMatch(/remarks/);
+  });
+
+  it('an arrival report goes on to operations, and its times must be possible', async () => {
+    const res = await send('chief-officer', 'arrival-report', arrival({ pilotOn: ago(4), firstLine: ago(3), allFast: ago(2) }));
+    expect((await act('master', res.body.id, 'accept')).body.waitingOn.roleKey).toBe('ops-manager');
+    expect((await send('chief-officer', 'arrival-report', arrival({ firstLine: ago(2), allFast: ago(3) }))).body.message).toMatch(/all fast/);
+    expect((await send('chief-officer', 'arrival-report', arrival({ draftAft: -1 }))).status).toBe(400);
+  });
+
+  it('a statement of facts lists its events in order', async () => {
+    const [first, second] = [{ date: '2026-12-20', time: '08:00', event: 'Cargo started' }, { date: '2026-12-20', time: '11:30', event: 'Rain stop' }];
+    expect((await send('chief-officer', 'statement-of-facts', facts([first, second]))).status).toBe(200);
+    expect((await send('chief-officer', 'statement-of-facts', facts([second, first]))).body.message).toMatch(/"Cargo started" is earlier/);
+  });
+
+  it('checks before departure that were not in order need an explanation', async () => {
+    const checks = { port: 'Mumbai', checkedAt: ago(1), checks: all('departure-checks', 'checks', 'no') };
+    expect((await send('third-officer', 'departure-checks', checks)).status).toBe(400);
+    expect((await send('third-officer', 'departure-checks', { ...checks, action: 'Plan accepted at 10:00' })).status).toBe(200);
   });
 });

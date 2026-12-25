@@ -27,7 +27,7 @@ import { isoDateTime, pageQuery, parse, reason, uuid } from '../../shared/valida
 import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { canStart, loadViewer, requireTemplateOwner, visibleRecordsSql, type Viewer } from './access.js';
-import { checkValues, type FieldDef } from './fields.js';
+import { type FileAnswer, checkValues, type FieldDef } from './fields.js';
 import { canSign, CIRCULAR, isShipCopy, loadReceipts, sendToShips, SIGNS_ON_BOARD, signOnBoard } from './circulars.js';
 import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, lockIncidents } from './incidents.js';
 import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.js';
@@ -35,6 +35,8 @@ import { checkPostedList } from './posted-lists.js';
 import { checkRestHours } from './rest-hours.js';
 import { reviewRefusal } from './review.js';
 import { checkShipForm } from './ship-forms.js';
+import { attachFiles } from '../files/files.service.js';
+import { checkVoyageForm } from './voyage-forms.js';
 
 const STATUSES = ['draft', 'submitted', 'under_review', 'returned', 'closed', 'void'] as const;
 const values = z.record(z.string(), z.unknown()).default({});
@@ -91,6 +93,17 @@ async function stepAfter(tx: Tx, rec: FormRecord, from: number): Promise<{ step:
   const step = nextStep(rec.reviewChain, from, rec.createdBy.roleKey);
   if (step === -1 || !passesOverVacant(rec.template.starterKey)) return { step, skipped: [] };
   return firstHeldStep(tx, rec.reviewChain, step, rec.createdBy.roleKey);
+}
+
+/** Ties the files in the answers to the record, so whoever reads the record can open them. */
+async function attachAnswers(tx: Tx, who: RequestIdentity, rec: FormRecord): Promise<void> {
+  const answers = rec.fields.filter((x) => x.type === 'file' && Array.isArray(rec.values[x.key]));
+  if (!answers.length) return;
+  const values: Record<string, unknown> = { ...rec.values };
+  for (const { key } of answers) {
+    values[key] = await attachFiles(tx, who, (rec.values[key] as FileAnswer).map((x) => x.fileId), 'form_record', rec.id);
+  }
+  await tx.query('update form_records set "values" = $2 where id = $1', [rec.id, JSON.stringify(values)]);
 }
 
 /** The caller, plus the device clock when the write came from the offline outbox. */
@@ -254,10 +267,13 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkOfficeForm(rec.template.starterKey, rec.values);
       checkShipForm(rec.template.starterKey, rec.values);
       checkPostedList(rec.template.starterKey, rec.values);
+      checkVoyageForm(rec.template.starterKey, rec.values);
       const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
         : null;
+
+      await attachAnswers(tx, who, rec);
 
       let reference = rec.reference;
       if (!reference) {

@@ -6,6 +6,7 @@
  * manager and client admins (see access.ts), and each change of content makes
  * a new version with a reason, because SMS forms are controlled documents.
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { withContext } from '../../db/context.js';
@@ -76,6 +77,44 @@ async function checkRoles(tx: Tx, side: 'vessel' | 'office', filledBy: string[],
   }
 }
 
+const INSTALLED = 'Installed from the DexCentral starter library';
+const UPDATED = 'Updated from the DexCentral starter library';
+
+/**
+ * Starter forms in the catalogue that DexCentral has improved since, by starter key.
+ * Only forms the company never changed itself: its own wording is part of its SMS.
+ */
+async function outdated(tx: Tx): Promise<Map<string, { id: string }>> {
+  const { rows } = await tx.query(
+    `select t.id, t.starter_key, v.fields, v.filled_by, v.review_chain
+       from form_templates t ${LATEST}
+      where t.starter_key is not null and t.status = 'active'
+        and not exists (select 1 from form_template_versions o where o.template_id = t.id and o.change_reason <> all($1))`, [[INSTALLED, UPDATED]],
+  );
+  const old = new Map(rows.map((r) => [r.starter_key as string, r]));
+  return new Map(STARTER_LIBRARY.flatMap((s) => {
+    const r = old.get(s.key);
+    const { fields, filledBy, reviewChain } = parse(contentSchema, { fields: s.fields, filledBy: s.filledBy, reviewChain: s.reviewChain });
+    if (!r || isDeepStrictEqual([r.fields, r.filled_by, r.review_chain], [JSON.parse(JSON.stringify(fields)), filledBy, reviewChain])) return [];
+    return [[s.key, { id: r.id as string }] as const];
+  }));
+}
+
+/** A new version of the form's content. Records already filled keep their own version. */
+async function addVersion(tx: Tx, who: RequestIdentity, id: string, content: Pick<TemplateInput, 'fields' | 'filledBy' | 'reviewChain'>, reason: string) {
+  const before = await loadTemplate(tx, id);
+  await checkRoles(tx, before.side, content.filledBy, content.reviewChain);
+  await tx.query(
+    `insert into form_template_versions (client_id, template_id, version, fields, filled_by, review_chain, change_reason, approved_by)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [who.clientId, id, before.version.number + 1, JSON.stringify(content.fields), content.filledBy, content.reviewChain, reason, who.userId],
+  );
+  await tx.query('update form_templates set updated_at = now(), updated_by = $2 where id = $1', [id, who.userId]);
+  const after = await loadTemplate(tx, id);
+  await recordAudit(tx, who, { entityType: 'form_template', entityId: id, entityRef: after.code, action: 'new_version', reason, before: before.version, after: after.version });
+  return after;
+}
+
 export async function createTemplate(tx: Tx, who: RequestIdentity, input: TemplateInput, starterKey: string | null = null) {
   if ((input.side === 'vessel') !== (input.departmentCode === 'VSL')) {
     throw badRequest('Vessel forms belong to department VSL; office forms to a shore department');
@@ -93,7 +132,7 @@ export async function createTemplate(tx: Tx, who: RequestIdentity, input: Templa
     `insert into form_template_versions (client_id, template_id, version, fields, filled_by, review_chain, change_reason, approved_by)
      values ($1, $2, 1, $3, $4, $5, $6, $7)`,
     [who.clientId, id, JSON.stringify(input.fields), input.filledBy, input.reviewChain,
-      starterKey ? 'Installed from the DexCentral starter library' : 'First version', who.userId],
+      starterKey ? INSTALLED : 'First version', who.userId],
   );
   const created = await loadTemplate(tx, id);
   await recordAudit(tx, who, { entityType: 'form_template', entityId: id, entityRef: input.code, action: 'create', after: created });
@@ -162,25 +201,12 @@ export function registerFormTemplateRoutes(app: FastifyInstance, db: Db): void {
     return created;
   });
 
-  /** A new version of the form's content. Records already filled keep their own version. */
   app.post('/api/v2/forms/templates/:id/versions', async (req, reply) => {
     const who = req.identity();
     requireTemplateOwner(who);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(contentSchema.extend({ reason }), req.body);
-    const result = await withContext(db, who, async (tx) => {
-      const before = await loadTemplate(tx, id);
-      await checkRoles(tx, before.side, body.filledBy, body.reviewChain);
-      await tx.query(
-        `insert into form_template_versions (client_id, template_id, version, fields, filled_by, review_chain, change_reason, approved_by)
-         values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [who.clientId, id, before.version.number + 1, JSON.stringify(body.fields), body.filledBy, body.reviewChain, body.reason, who.userId],
-      );
-      await tx.query('update form_templates set updated_at = now(), updated_by = $2 where id = $1', [id, who.userId]);
-      const after = await loadTemplate(tx, id);
-      await recordAudit(tx, who, { entityType: 'form_template', entityId: id, entityRef: after.code, action: 'new_version', reason: body.reason, before: before.version, after: after.version });
-      return after;
-    });
+    const result = await withContext(db, who, (tx) => addVersion(tx, who, id, body, body.reason));
     reply.code(201);
     return result;
   });
@@ -217,16 +243,18 @@ export function registerFormTemplateRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       const { rows } = await tx.query<{ starter_key: string }>('select starter_key from form_templates where starter_key is not null');
       const installed = new Set(rows.map((r) => r.starter_key));
+      const improved = await outdated(tx);
       return {
         items: STARTER_LIBRARY.map((s) => ({
           key: s.key, side: s.side, departmentCode: s.departmentCode, category: s.category, code: s.code, title: s.title,
-          basis: s.basis, legalReference: s.legalReference ?? null, installed: installed.has(s.key),
+          basis: s.basis, legalReference: s.legalReference ?? null, installed: installed.has(s.key), update: improved.has(s.key),
         })),
       };
     });
   });
 
-  /** Adds starter forms to the client's catalogue (all, or the keys given). Forms already added are skipped. */
+  /** Adds starter forms to the client's catalogue (all, or the keys given). Forms already added
+   *  are skipped, or get a new version when DexCentral improved them and the company did not change them. */
   app.post('/api/v2/forms/starter-library/install', async (req) => {
     const who = req.identity();
     requireTemplateOwner(who);
@@ -236,14 +264,21 @@ export function registerFormTemplateRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       const { rows } = await tx.query<{ starter_key: string }>('select starter_key from form_templates where starter_key is not null');
       const have = new Set(rows.map((r) => r.starter_key));
+      const improved = await outdated(tx);
       const installed: string[] = [];
+      const updated: string[] = [];
       for (const s of wanted) {
+        const old = improved.get(s.key);
+        if (old) {
+          await addVersion(tx, who, old.id, parse(contentSchema, { fields: s.fields, filledBy: s.filledBy, reviewChain: s.reviewChain }), UPDATED);
+          updated.push(s.key);
+        }
         if (have.has(s.key)) continue;
         const { key, ...input } = s;
         await createTemplate(tx, who, parse(createSchema, input), key);
         installed.push(key);
       }
-      return { installed, skipped: wanted.length - installed.length };
+      return { installed, updated, skipped: wanted.length - installed.length - updated.length };
     });
   });
 }

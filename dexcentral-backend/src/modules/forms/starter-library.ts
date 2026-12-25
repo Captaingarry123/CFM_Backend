@@ -14,7 +14,8 @@
  * supporting record the ship keeps alongside the Garbage Record Book.
  *
  * The daily and engine-room forms of the ship are in starter-ship-forms.ts, its safety
- * and compliance records in starter-safety-forms.ts, the lists it posts in posted-lists.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * and compliance records in starter-safety-forms.ts, the lists it posts in posted-lists.ts, its voyage and
+ * cargo forms in voyage-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
  * follows once Ganesh confirms it.
  */
 import { CLEAN, DETAINED, DRILL, INSPECTION } from './office-forms.js';
@@ -23,6 +24,7 @@ import { POSTED_FORMS } from './posted-lists.js';
 import { SAFETY_FORMS } from './starter-safety-forms.js';
 import { SHIP_FORMS } from './starter-ship-forms.js';
 import { TECHNICAL_FORMS } from './starter-technical-forms.js';
+import { VOYAGE_FORMS } from './voyage-forms.js';
 
 const LOCATIONS = [
   'Bridge', 'Main deck', 'Forecastle', 'Poop deck / mooring station', 'Cargo hold / tank', 'Pump room', 'Engine room',
@@ -353,5 +355,6 @@ export const STARTER_LIBRARY: StarterForm[] = [
   ...SHIP_FORMS,
   ...SAFETY_FORMS,
   ...POSTED_FORMS,
+  ...VOYAGE_FORMS,
   ...TECHNICAL_FORMS,
 ];
