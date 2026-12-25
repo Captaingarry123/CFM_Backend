@@ -77,13 +77,19 @@ signs them as read; the signature is an `acknowledged` line in the history. Only
 soundings and condition readings. `ballast-water-entry` is a copy, like the oil record entry.
 
 `ship-certificate` (`ship-certificates.ts`) is one record for each new, endorsed or extended certificate, with its scan.
-`GET /ship-certificates` gives the newest record of each, which is the list of what the ship holds.
+`GET /ship-certificates` gives the newest record of each, which is the list of what the ship holds. One that ends, or whose
+survey window closes, within 90 days is in the Live Inbox of the Master, Chief Officer and Technical Superintendent until the
+ship sends the renewed or endorsed one.
 
 `stock-*` (`stock-counts.ts`) is one count of one store. The newest accepted count is what is on board; whoever counts
 a store reads the counts before theirs. A table holds at most 200 lines, so this is not a full spare parts system.
 
 `psc-readiness`, `vetting-readiness` and `inspection-on-board` (`inspection-forms.ts`): every check answered No needs an
 open point with a person. One visit is recorded once: the office form is refused when the ship already sent the same inspection.
+
+`bridge-forms.ts` holds the equipment checks (`equipment-*`), compass errors, chart corrections, publications, weather
+observations and heavy weather reports. The newest accepted equipment check, chart correction and publications list is
+what is true now. Weather observations are read by everyone on board. There is no forecast: the server has no source for one.
 
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.

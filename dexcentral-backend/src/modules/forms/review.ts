@@ -10,6 +10,7 @@ import type { Tx } from '../../db/pool.js';
 import type { RequestIdentity } from '../../shared/identity.js';
 import { SIGNS_ON_BOARD } from './circulars.js';
 import { loadViewer, visibleRecordsSql } from './access.js';
+import { certificatesEnding, SHIP_CERTIFICATE } from './ship-certificates.js';
 import { ORDER_TO_SIGN, ORDERS, signsOrders } from './orders.js';
 
 interface Decidable {
@@ -52,8 +53,9 @@ export interface InboxFormItem {
 
 /**
  * Form records waiting on this user, for GET /api/v2/inbox: to review, or their own
- * that came back for a correction, or the Master's newest orders to sign as read. Same visibility as the forms hub, minus records the user may not decide (their own, or where
- * they took the previous step). Forms carry no due date yet, so none is overdue.
+ * that came back for a correction, the Master's newest orders to sign as read, or a
+ * ship certificate that ends soon. Same visibility as the forms hub, minus records the user may not decide (their own, or where
+ * they took the previous step). Only certificates carry a due date.
  */
 export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<InboxFormItem[]> {
   const viewer = await loadViewer(tx, who);
@@ -66,7 +68,8 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
   params.push(ORDERS);
   const toSign = signsOrders(who.roleKey) ? ORDER_TO_SIGN(me, `$${params.length}`) : `$${params.length}::text[] is null`;
   const { rows } = await tx.query(
-    `select r.id, r.reference, r.status, r.submitted_at, r.waiting_step, t.title, r."values"->>'title' as subject,
+    `select r.id, r.reference, r.status, r.submitted_at, r.waiting_step, t.title,
+            coalesce(r."values"->>'title', case when t.starter_key = '${SHIP_CERTIFICATE}' then concat_ws(', ', r."values"->>'certificate', r."values"->>'item') end) as subject,
             ves.name as vessel_name, cu.full_name as created_by_name, ro.name as role_name, cardinality(v.review_chain) as steps
        from form_records r
        join form_templates t on t.id = r.template_id
@@ -90,7 +93,9 @@ export async function formsWaitingFor(tx: Tx, who: RequestIdentity): Promise<Inb
        join users cu on cu.id = r.created_by
       where c.acknowledged_at is null and r.status = 'closed' and c.vessel_id = any($1)
       order by c.sent_at limit 200`, [viewer.vessels ?? []])).rows;
-  return [...rows.map((r) => ({
+  // A certificate that waits on this user's review is in the list already.
+  const ending = (await certificatesEnding(tx, viewer)).filter((c) => !rows.some((r) => r.id === c.id));
+  return [...ending.map((c) => ({ source: 'form' as const, ...c })), ...rows.map((r) => ({
     source: 'form' as const,
     id: r.id,
     ref: r.reference,
