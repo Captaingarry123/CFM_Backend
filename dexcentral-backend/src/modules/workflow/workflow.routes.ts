@@ -30,6 +30,7 @@ import { nextReference } from '../references/reference.service.js';
 import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.routes.js';
 import { formsWaitingFor } from '../forms/review.js';
 import { applyLimitChange, completeLimitChange, ruleFor } from '../approval-rules/approval-rules.js';
+import { applyDecision } from '../maintenance/jobs.js';
 import { loadReportingLine } from '../management/reporting-line.js';
 import { applyScreening, assertUsable, linkScreening, statusText, supplierOf, withSupplier } from '../suppliers/suppliers.js';
 import { checkSplit, nextApprover } from '../management/split-check.js';
@@ -235,9 +236,10 @@ export async function assertWorkflowAuditVisible(tx: Tx, who: RequestIdentity, i
 }
 
 /** Starts a record: checks the raiser and the data, finds the first owner, and writes the history. Also for modules that start a workflow themselves. */
-export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown) {
+export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown, { internal = false } = {}) {
   const body = parse(createSchema, input);
   const def = defOf(body.workflow);
+  if (def.internal && !internal) throw forbidden(`A ${def.name} is started from its own screen`);
   if (def.raisers && !def.raisers.includes(who.roleKey)) throw forbidden(`Your role cannot raise a ${def.name}`);
   const prepared = def.prepare?.(parse(def.data, body.data) as Record<string, any>, { id: who.userId, role: who.roleKey, scope: who.scope });
   if (prepared && 'error' in prepared) throw badRequest(prepared.error);
@@ -377,6 +379,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       if (def.code === 'SCR') await applyScreening(tx, who, r.ref, body.action, data);
       if (def.code === 'MAR' && body.action === 'approve') await assertUsable(tx, data.supplierId);
       if (def.code === 'APL' && verdict.ended === 'done') await applyLimitChange(tx, who, id, r.ref, data);
+      if (def.internal && verdict.ended) await applyDecision(tx, who, r as any, verdict.ended === 'done', data, body.note ?? null);
       await tx.query(
         `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = $6,
                 due_at = $7, data = $8, reader_roles = coalesce($9, reader_roles), updated_at = now() where id = $1`,

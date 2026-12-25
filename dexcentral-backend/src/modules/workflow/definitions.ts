@@ -19,6 +19,7 @@
  *   TSK  Task                    assigner -> assignee acknowledges, does it -> assigner verifies
  *   ESC  Escalation              raiser -> senior person acknowledges, resolves -> raiser confirms
  *   DRP, MAR, OFH                reporting to management, see management/workflows.ts
+ *   PMV, PMP                     planned maintenance, see maintenance/workflows.ts
  *   APL  Approval limit change   client administrator asks -> Managing Director confirms, see approval-rules/
  *
  * Who may never decide (enforced in workflow.routes.ts, whatever the roles say):
@@ -30,6 +31,7 @@
  */
 import { z } from 'zod';
 import { LIMIT_WORKFLOW } from '../approval-rules/workflow.js';
+import { MAINTENANCE_WORKFLOWS } from '../maintenance/workflows.js';
 import { MANAGEMENT_WORKFLOWS } from '../management/workflows.js';
 import { currency, day, money, RAISER, REJECT, RETURN, reviseStep, text } from './parts.js';
 
@@ -85,6 +87,8 @@ export interface WorkflowDef {
   name: string;
   /** null = anyone signed in may raise it (department modules also raise it automatically). */
   raisers: string[] | null;
+  /** Started only by its own module, never directly by a person. */
+  internal?: boolean;
   /** Key in approval_rules that sets this workflow's limit and approver. */
   ruleKey?: string | ((data: Record<string, any>) => string);
   data: z.ZodTypeAny;
@@ -435,6 +439,7 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
   },
 
   ...MANAGEMENT_WORKFLOWS,
+  ...MAINTENANCE_WORKFLOWS,
   APL: LIMIT_WORKFLOW,
 };
 

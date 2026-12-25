@@ -41,6 +41,7 @@ src/
     admin/             users, vessels, vessel portfolios and leave cover
     audit/             append-only audit trail and the History endpoint
     references/        reference numbers like CRW-SON-27-000877
+    maintenance/       planned maintenance (TechDex PMS): equipment, running hours, plans, jobs
     files/             uploading, attaching and opening documents (S3 in AWS, a folder locally)
 test/                  API tests against a real PostgreSQL
 ```
@@ -83,6 +84,10 @@ and write an audit entry in that same transaction.
 | POST | /api/v2/suppliers/:id/screen | the same, and Risk & Compliance |
 | GET | /api/v2/department-reports | signed in; the reports they send, receive or may read |
 | GET | /api/v2/admin/approval-rules | client admin, Managing Director, Risk & Compliance. A change is a workflow record (APL) that the Managing Director confirms |
+| GET | /api/v2/maintenance/summary, /equipment, /plans, /jobs (?vesselId=) | the ship's crew; Technical, QHSE, directors ashore for their vessels |
+| POST, PATCH | /api/v2/maintenance/equipment, /plans | head of department on board, Master, Technical ashore |
+| POST | /api/v2/maintenance/readings, /jobs | everyone on board; jobs also Technical ashore |
+| POST | /api/v2/maintenance/jobs/:id/close-out, /progress, /postponement, /cancel | the job's rank or above; the last two the head of department. See its [README](../src/modules/maintenance/README.md) |
 | POST | /api/v2/files | signed in; PDF, JPG, PNG, DOCX, XLSX up to 10 MB |
 | GET | /api/v2/files/:id | its uploader until it is attached, then whoever may read its record; only after a clean virus scan |
 | GET | /api/v2/audit?entityType=&entityId= | depends on the record |
