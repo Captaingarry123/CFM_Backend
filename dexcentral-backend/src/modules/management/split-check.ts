@@ -6,8 +6,7 @@
  *   - somebody could approve it alone, within their own limit;
  *   - similar requests of the last 30 days could each be approved by them alone too;
  *   - together they are above that limit.
- * Similar means for the same vessel (or both for no vessel), in the same currency,
- * and either from the same person or, for a vessel, of the same kind.
+ * What similar means is in isSimilar. The same supplier is the clearest sign.
  *
  * It is a question and not a refusal, because two real repairs in one month are
  * normal. The sender says why they are separate, the approver sees that answer with
@@ -19,10 +18,29 @@ import type { Tx } from '../../db/pool.js';
 import { HttpError } from '../../shared/errors.js';
 import type { Ctx } from '../workflow/definitions.js';
 import { loadReportingLine, type Destination, type ReportingLine } from './reporting-line.js';
+import { supplierKey } from './suppliers.js';
 import { approver, limitCovers, limitOf, needsFinalApproval } from './workflows.js';
 
 /** Audit guides say "a brief period" without a number; a month also catches one request a week. */
 export const SPLIT_DAYS = 30;
+
+interface Purchase { vesselId: string | null; raisedById: string; kind: string; supplier?: string | null }
+/**
+ * Same supplier: for the same vessel, or from the same person for the same kind of
+ * work on any vessel. Two different suppliers: only the same person, vessel and kind
+ * (labour and material bought apart). A supplier not known yet hides nothing: then
+ * the same person or the same kind of work on the vessel is enough.
+ */
+export function isSimilar(a: Purchase, b: Purchase): boolean {
+  const sameVessel = a.vesselId === b.vesselId; // or both for no vessel
+  const samePerson = a.raisedById === b.raisedById;
+  const sameKind = a.kind === b.kind;
+  const [one, two] = [supplierKey(a.supplier), supplierKey(b.supplier)];
+  if (one && one === two) return sameVessel || (samePerson && sameKind);
+  if (!sameVessel) return false;
+  if (one && two) return samePerson && sameKind;
+  return samePerson || (a.vesselId !== null && sameKind);
+}
 
 /** Who decides above the current owner: the next manager up whose own limit covers the amount, else the company's approver. */
 export function nextApprover(line: ReportingLine, c: Ctx, raiserId: string): Destination | null {
@@ -46,26 +64,30 @@ export async function checkSplit(tx: Tx, c: Ctx, raiser: { id: string; role: str
   if (!decider || !limitCovers(first, decider.role)) return data; // goes to the top already
   const limit = limitOf(c, decider.role)!;
 
-  const { rows } = await tx.query(
-    `select w.ref, w.title, (w.data->>'amount')::float8 as amount, w.status, w.created_at as "raisedAt", u.full_name as "raisedBy"
-       from workflow_records w join users u on u.id = w.raised_by
+  const { rows: recent } = await tx.query(
+    `select w.ref, w.title, (w.data->>'amount')::float8 as amount, w.status, w.created_at as "raisedAt", u.full_name as "raisedBy",
+            w.raised_by as "raisedById", w.vessel_id as "vesselId", v.name as "vesselName", w.data->>'kind' as kind, w.data->>'supplier' as supplier
+       from workflow_records w join users u on u.id = w.raised_by left join vessels v on v.id = w.vessel_id
       where w.workflow = 'MAR' and w.status in ('open', 'done') and w.created_at > now() - make_interval(days => $1)
-        and w.vessel_id is not distinct from $2::uuid and w.data->>'currency' = $3
-        and (w.raised_by = $4 or ($2::uuid is not null and w.data->>'kind' = $5))
-        and (w.data->>'amount')::numeric <= $6
+        and (w.vessel_id is not distinct from $2::uuid or w.raised_by = $4) and w.data->>'currency' = $3
+        and (w.data->>'amount')::numeric <= $5
       order by w.created_at`,
-    [SPLIT_DAYS, vesselId, data.currency, raiser.id, data.kind, limit]);
+    [SPLIT_DAYS, vesselId, data.currency, raiser.id, limit]);
+  const mine: Purchase = { vesselId, raisedById: raiser.id, kind: data.kind, supplier: data.supplier };
+  const rows = recent.filter((r) => isSimilar(mine, r as Purchase));
   const total = Math.round(rows.reduce((sum, r) => sum + r.amount, data.amount) * 100) / 100;
   const together: Ctx = { ...first, data: { ...data, amount: total }, ownerRole: decider.role };
   if (!rows.length || total <= limit || !needsFinalApproval(together)) return data;
 
   if (!separateReason) {
     throw new HttpError(409, 'Similar requests were found. Say why this is a separate purchase', 'possible_split',
-      { days: SPLIT_DAYS, currency: data.currency, total, similar: rows });
+      { days: SPLIT_DAYS, currency: data.currency, total,
+        similar: rows.map((r) => ({ ref: r.ref, title: r.title, amount: r.amount, status: r.status, raisedAt: r.raisedAt, raisedBy: r.raisedBy, vesselName: r.vesselName, supplier: r.supplier })) });
   }
   const next = nextApprover(line, together, raiser.id)?.role ?? null;
   const nextName = next && line.roles.get(next)?.name;
-  const list = rows.map((r) => `${r.ref}: ${money(data.currency, r.amount)}, ${r.raisedBy}, ${r.status === 'done' ? 'approved' : 'waiting'}`);
+  const list = rows.map((r) => 
+    [`${r.ref}: ${money(data.currency, r.amount)}`, r.supplier, r.vesselId !== vesselId && r.vesselName, r.raisedBy, r.status === 'done' ? 'approved' : 'waiting'].filter(Boolean).join(', '));
   return {
     ...data,
     split: { refs: rows.map((r) => r.ref), total, reader: next },

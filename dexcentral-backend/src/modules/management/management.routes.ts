@@ -1,5 +1,6 @@
 /**
  * GET /api/v2/department-reports   which reports are due, received or missing, for me
+ * GET /api/v2/spending-suppliers   ?search=  supplier names already used in spending requests
  *
  * Sending, accepting and returning a report go through the workflow engine
  * (workflow DRP). This route answers the question no inbox can: what did NOT arrive.
@@ -10,13 +11,17 @@
  * for people who may open the record, by the same rule as the workflow engine.
  */
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { withContext } from '../../db/context.js';
 import type { Db } from '../../db/pool.js';
+import { forbidden } from '../../shared/errors.js';
+import { parse } from '../../shared/validation.js';
 import { VISIBLE_SQL } from '../workflow/workflow.routes.js';
 import { REPORTS, type ReportDef } from './catalogue.js';
 import { finishedPeriods, periodOf, periodRange, reportDueAt } from './periods.js';
 import { loadReportingLine } from './reporting-line.js';
-import { PERIODS_OPEN } from './workflows.js';
+import { knownSuppliers } from './suppliers.js';
+import { MANAGEMENT_WORKFLOWS, PERIODS_OPEN } from './workflows.js';
 
 interface Holder { id: string; name: string; role: string; scope: string; since: Date }
 interface Sent { id: string; ref: string; status: string; step: string; sentAt: Date; sentBy: string; visible: boolean; key: string; data: Record<string, any> }
@@ -24,6 +29,13 @@ interface Sent { id: string; ref: string; status: string; step: string; sentAt: 
 export type ReportStatus = 'received' | 'in-review' | 'returned' | 'due' | 'missing' | 'nobody';
 
 export function registerManagementRoutes(app: FastifyInstance, db: Db): void {
+  app.get('/api/v2/spending-suppliers', async (req) => {
+    const who = req.identity();
+    if (!MANAGEMENT_WORKFLOWS.MAR!.raisers!.includes(who.roleKey)) throw forbidden();
+    const { search } = parse(z.object({ search: z.string().trim().min(2).max(200) }), req.query);
+    return withContext(db, who, async (tx) => ({ items: await knownSuppliers(tx, search) }));
+  });
+
   app.get('/api/v2/department-reports', async (req) => {
     const who = req.identity();
     const seesAll = who.isClientAdmin || who.readsAllDepartments || who.roleKey === 'md-director';
