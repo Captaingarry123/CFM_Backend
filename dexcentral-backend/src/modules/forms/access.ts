@@ -8,7 +8,8 @@
  *   - Vessel records: only on vessels the user may see (visibleVesselIds), and then
  *       shipboard heads of department (Master, Chief Officer, Chief Engineer,
  *       Second Engineer): every record of their vessel;
- *       A crew appraisal or a complaint is about a person, so on board only its
+ *       A crew appraisal or a complaint is about a person, and a security log must be
+ *       kept from people who do not need it (ISPS Code A/10.4), so on board only its
  *       author, the Master and the rank it waits on see it;
  *       other ranks: their own records and records waiting on their rank;
  *       shore staff: records whose review chain includes their department,
@@ -31,8 +32,8 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
 
 export const SHIPBOARD_HEADS = ['master', 'chief-officer', 'chief-engineer', 'second-engineer'];
-/** About a named person: not for the other heads of department on board. */
-export const CONFIDENTIAL = ['crew-appraisal', 'onboard-complaint'];
+/** About a named person, or about security: not for the other heads of department on board. */
+export const CONFIDENTIAL = ['crew-appraisal', 'onboard-complaint', 'security-log'];
 const TEMPLATE_OWNERS = ['dpa', 'qhse-manager'];
 
 export interface Viewer {
@@ -98,6 +99,17 @@ export function visibleRecordsSql(viewer: Viewer, params: unknown[], { circulars
 
 export function canStart(viewer: Viewer, filledBy: string[]): boolean {
   return filledBy.includes(viewer.who.roleKey);
+}
+
+/** For modules that keep something with a record, such as files: throws not found unless the caller may read the record. */
+export async function assertFormReadable(tx: Tx, who: RequestIdentity, recordId: string): Promise<void> {
+  const params: unknown[] = [recordId];
+  const vis = visibleRecordsSql(await loadViewer(tx, who), params);
+  const r = await tx.query(
+    `select 1 from form_records r join form_templates t on t.id = r.template_id
+       join form_template_versions v on v.id = r.template_version_id where r.id = $1 and ${vis}`, params,
+  );
+  if (!r.rowCount) throw notFound('Form record not found');
 }
 
 /**

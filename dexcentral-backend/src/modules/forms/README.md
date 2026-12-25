@@ -54,12 +54,17 @@ contradict each other are refused (`office-forms.ts`).
 
 `starter-ship-forms.ts` holds the ship's daily forms (permits, noon reports, work orders,
 requisitions, crew and galley), `starter-technical-forms.ts` the technical office's.
-Answers that contradict each other are refused in `ship-forms.ts`.
+Answers that contradict each other are refused in `ship-forms.ts`. `starter-safety-forms.ts`
+holds the ship's safety and compliance records.
+
+`rest-hours` is one week of one person. `rest-hours.ts` checks any 24 hours and any 7 days,
+with the week before when it was sent. A week below the minimum needs a reason, and the
+history tells the Master which rule was not met.
 
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
 
-An appraisal or a complaint is about a person: on board only its author, the Master and
+An appraisal or a complaint is about a person, and a security log is confidential: on board only its author, the Master and
 the rank it waits on can open it (`CONFIDENTIAL` in `access.ts`).
 
 A client that installed the library earlier keeps its own versions of the forms: running
@@ -85,7 +90,7 @@ the install again adds the new ones, but does not change who may fill in the old
 | POST | /api/v2/forms/templates/:id/versions | same, with a reason |
 | PATCH | /api/v2/forms/templates/:id | same, with a reason (rename, retire) |
 | GET, POST | /api/v2/forms/starter-library, /install | read: signed in; install: as above |
-| GET | /api/v2/forms/records[?side&departmentCode&category&templateId&status&vesselId&from&to&search&waitingOnMe&mine&involvesMe&open] | what the user may see |
+| GET | /api/v2/forms/records[?side&departmentCode&category&templateId&status&vesselId&from&to&search&waitingOnMe&mine&involvesMe&open&starterKeys&sent] | what the user may see |
 | POST | /api/v2/forms/records | roles in the version's `filledBy` |
 | PATCH | /api/v2/forms/records/:id | author, draft or returned |
 | POST | /api/v2/forms/records/:id/submit | author |

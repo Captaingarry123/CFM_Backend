@@ -13,12 +13,13 @@
  * electronic record book needs flag approval. The garbage handover receipt is a
  * supporting record the ship keeps alongside the Garbage Record Book.
  *
- * The daily and engine-room forms of the ship are in starter-ship-forms.ts, the
- * technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * The daily and engine-room forms of the ship are in starter-ship-forms.ts, its safety
+ * and compliance records in starter-safety-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
  * follows once Ganesh confirms it.
  */
 import { CLEAN, DETAINED, DRILL, INSPECTION } from './office-forms.js';
-import { ALL_RANKS, f, OFFICERS, req, type StarterForm } from './starter-helpers.js';
+import { ALL_RANKS, f, GARBAGE_CATEGORIES, OFFICERS, req, type StarterForm } from './starter-helpers.js';
+import { SAFETY_FORMS } from './starter-safety-forms.js';
 import { SHIP_FORMS } from './starter-ship-forms.js';
 import { TECHNICAL_FORMS } from './starter-technical-forms.js';
 
@@ -35,13 +36,6 @@ const DRILL_TYPES = [
 const QHSE_OFFICE = ['qhse-manager', 'vetting-coordinator', 'psc-coordinator', 'env-compliance-officer'];
 const INCIDENT_TYPES = [
   'Personal injury', 'Fire / explosion', 'Pollution', 'Collision', 'Grounding', 'Contact / allision', 'Machinery failure', 'Cargo damage', 'Security', 'Other',
-];
-
-/** MARPOL Annex V garbage categories, as listed in the Garbage Record Book. */
-const GARBAGE_CATEGORIES = [
-  'A Plastics', 'B Food wastes', 'C Domestic wastes', 'D Cooking oil', 'E Incinerator ashes', 'F Operational wastes',
-  'G Animal carcass(es)', 'H Fishing gear', 'I E-waste', 'J Cargo residues (not harmful to the marine environment)',
-  'K Cargo residues (harmful to the marine environment)',
 ];
 
 export const STARTER_LIBRARY: StarterForm[] = [
@@ -356,5 +350,6 @@ export const STARTER_LIBRARY: StarterForm[] = [
     reviewChain: ['dpa'],
   },
   ...SHIP_FORMS,
+  ...SAFETY_FORMS,
   ...TECHNICAL_FORMS,
 ];
