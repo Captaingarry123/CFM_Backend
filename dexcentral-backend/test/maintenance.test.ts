@@ -401,9 +401,23 @@ describe('as the screens always worked, before the stricter rules are chosen', (
     expect(await ok(await close(job.id))).toMatchObject({ state: 'done', done: { crewName: 'J. Halvorsen', crewNo: 'SEA-4471', by: 'Third', verifiedBy: null } });
   });
 
-  it('a partial close stays open, and a deferral moves the job to the dry dock', async () => {
+  it('a partial close needs a requisition, which Technical orders, and a deferral moves the job to the dry dock', async () => {
+    const api = (who: string, url: string, body: unknown = {}) => call(who, 'POST', `/api/v2/forms${url}`, body);
+    await env.app.inject({ method: 'POST', url: '/api/v2/forms/starter-library/install', headers: as(admin), payload: { keys: ['stores-requisition'] } });
+    const { items } = await ok(await call('Second', 'GET', '/api/v2/forms/templates?startable=true'));
+    const draft = await ok(await api('Second', '/records', { templateId: items.find((t: any) => t.starterKey === 'stores-requisition').id, vesselId: vessel.A, values: {
+      title: 'Pump seals', category: 'Critical spares', priority: 'Low', items: [{ description: 'Seal', quantity: 2, unit: 'pcs' }], reason: 'Worn' } }), 201);
+    const req = await ok(await api('Second', `/records/${draft.id}/submit`));
     const job = await start('Partly done');
-    await ok(await close(job.id, { disposition: 'partial', findings: 'Waiting for the seal' }));
+    const partial = { disposition: 'partial', findings: 'Waiting for the seal' };
+    expect((await close(job.id, partial)).statusCode).toBe(400);
+    await ok(await close(job.id, { ...partial, requisitionRef: req.reference }));
+    const [listed] = (await ok(await call('Chief', 'GET', `/purchases?vesselId=${vessel.A}`))).items;
+    expect(listed).toMatchObject({ ref: req.reference, title: 'Pump seals', status: 'submitted', amount: null, jobs: [{ ref: job.ref }] });
+    const order = (over = {}) => call('Super', 'PUT', `/purchases/${req.id}`, { amount: 1250.5, poNumber: null, vendor: null, eta: null, status: null, ...over });
+    await ok(await order());
+    expect((await order({ poNumber: 'PO-1', vendor: 'Seals Ltd', status: 'confirmed' })).json().message).toContain('not approved');
+    expect((await ok(await call('Chief', 'GET', `/purchases?vesselId=${vessel.A}`))).items[0].amount).toBe(1250.5);
     expect(await openJobs('Chief', '&due=partial')).toEqual(expect.arrayContaining([expect.objectContaining({ id: job.id, progressNote: 'Waiting for the seal' })]));
     expect(await ok(await close(job.id, { disposition: 'defer' }))).toMatchObject({ state: 'postponed', dueOn: day(700), dryDock: true });
   });

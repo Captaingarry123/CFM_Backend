@@ -51,7 +51,7 @@ export async function useEquipment(tx: Tx, who: RequestIdentity, vesselId: strin
   return rows[0];
 }
 
-const details = z.object({ maker: optionalText(120), model: optionalText(120), serialNo: optionalText(120), critical: z.boolean() });
+const details = z.object({ maker: optionalText(120), model: optionalText(120), serialNo: optionalText(120), uid: optionalText(60), isoTag: optionalText(120), critical: z.boolean() });
 
 export async function addEquipment(tx: Tx, who: RequestIdentity, input: unknown): Promise<string> {
   const b = parse(details.partial().extend({ vesselId: uuid, code: z.string(), name: z.string() }).strict(), input);
@@ -61,11 +61,11 @@ export async function addEquipment(tx: Tx, who: RequestIdentity, input: unknown)
   const before = await tx.query('select 1 from pms_equipment where vessel_id = $1 and lower(code) = lower($2) and lower(name) = lower($3)', [b.vesselId, b.code.trim(), b.name.trim()]);
   if (before.rowCount) throw conflict('The ship already has this equipment');
   const e = await useEquipment(tx, who, b.vesselId, ref);
-  await tx.query('update pms_equipment set maker = $2, model = $3, serial_no = $4, critical = $5 where id = $1',
-    [e.id, b.maker ?? null, b.model ?? null, b.serialNo ?? null, b.critical ?? false]);
-  if (b.maker || b.model || b.serialNo || b.critical) {
+  await tx.query('update pms_equipment set maker = $2, model = $3, serial_no = $4, critical = $5, uid = $6, iso_tag = $7 where id = $1',
+    [e.id, b.maker ?? null, b.model ?? null, b.serialNo ?? null, b.critical ?? false, b.uid ?? null, b.isoTag ?? null]);
+  if (b.maker || b.model || b.serialNo || b.critical || b.uid || b.isoTag) {
     await recordAudit(tx, who, { entityType: 'pms_equipment', entityId: e.id, entityRef: e.code, action: 'update',
-      after: { maker: b.maker, model: b.model, serialNo: b.serialNo, critical: b.critical } });
+      after: { maker: b.maker, model: b.model, serialNo: b.serialNo, critical: b.critical, uid: b.uid, isoTag: b.isoTag } });
   }
   return e.id;
 }
@@ -84,13 +84,13 @@ export async function changeEquipment(tx: Tx, who: RequestIdentity, id: string, 
     if (busy.rowCount) throw conflict('Retire its maintenance plans and finish its open jobs first');
   }
   const pick = <T>(v: T | undefined, old: T) => (v === undefined ? old : v);
-  const after = { name: pick(b.name, e.name), maker: pick(b.maker, e.maker), model: pick(b.model, e.model), serialNo: pick(b.serialNo, e.serial_no),
+  const after = { name: pick(b.name, e.name), maker: pick(b.maker, e.maker), model: pick(b.model, e.model), serialNo: pick(b.serialNo, e.serial_no), uid: pick(b.uid, e.uid), isoTag: pick(b.isoTag, e.iso_tag),
     critical: pick(b.critical, e.critical), status: pick(b.status, e.status) };
   await tx.query(
-    `update pms_equipment set name = $2, maker = $3, model = $4, serial_no = $5, critical = $6, status = $7, updated_at = now(), updated_by = $8 where id = $1`,
-    [id, after.name, after.maker, after.model, after.serialNo, after.critical, after.status, who.userId]);
+    `update pms_equipment set name = $2, maker = $3, model = $4, serial_no = $5, critical = $6, status = $7, updated_at = now(), updated_by = $8, uid = $9, iso_tag = $10 where id = $1`,
+    [id, after.name, after.maker, after.model, after.serialNo, after.critical, after.status, who.userId, after.uid, after.isoTag]);
   await recordAudit(tx, who, { entityType: 'pms_equipment', entityId: id, entityRef: e.code, action: 'update', reason: b.reason,
-    before: { name: e.name, maker: e.maker, model: e.model, serialNo: e.serial_no, critical: e.critical, status: e.status }, after });
+    before: { name: e.name, maker: e.maker, model: e.model, serialNo: e.serial_no, uid: e.uid, isoTag: e.iso_tag, critical: e.critical, status: e.status }, after });
 }
 
 // --- Running hours -----------------------------------------------------------

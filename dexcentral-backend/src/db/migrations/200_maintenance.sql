@@ -20,6 +20,8 @@ create table pms_equipment (
   maker       text,
   model       text,
   serial_no   text,
+  uid         text,                             -- the company's own number for it
+  iso_tag     text,                             -- category, such as ROT for rotating equipment
   critical    boolean not null default false,   -- ISM Code 10.3: sudden failure may be hazardous
   status      text not null default 'active' check (status in ('active', 'retired')),
   created_at  timestamptz not null default now(),

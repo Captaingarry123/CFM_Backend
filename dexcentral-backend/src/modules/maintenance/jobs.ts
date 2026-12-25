@@ -156,7 +156,7 @@ export async function closeJob(tx: Tx, who: RequestIdentity, id: string, input: 
     `update pms_jobs set status = 'awaiting_verification', done_on = $2, done_hours = $3, done_by = $4, result = $5, findings = $6, parts_used = $7, helpers = $8,
             requisition_ref = coalesce($9, requisition_ref), defect_ref = coalesce($10, defect_ref), on_time = $11, crew_name = $12, crew_no = $13, returned_note = null, updated_at = now() where id = $1`,
     [id, b.doneOn, doneHours, who.userId, b.result, b.findings, b.partsUsed, b.helpers, b.requisitionRef, b.defectRef, onTime, b.crewName, b.crewNo]);
-  const { evidence: _, ...said } = b;
+  const { evidence: _, result: __, ...said } = b;
   await recordAudit(tx, who, { entityType: JOB, entityId: id, entityRef: j.ref, action: 'close_out', after: { ...said, totalHours: doneHours, onTime, files } });
   if (!policy.secondPersonVerifies || (!j.statutory && j.priority !== 'A')) return finish(tx, who, id, null);
   const verifierRole = await verifierFor(tx, who, j.vessel_id, j.department as Department);
@@ -167,6 +167,7 @@ export async function closeJob(tx: Tx, who: RequestIdentity, id: string, input: 
 
 /** Not finished: the job stays open with what was done, or is carried forward to the next dry dock. */
 async function leaveOpen(tx: Tx, who: RequestIdentity, j: Record<string, any>, b: z.infer<typeof closeOut>): Promise<void> {
+  if (b.disposition === 'partial' && !b.requisitionRef) throw badRequest('A partial close needs the requisition number');
   let dock: string | null = null;
   if (b.disposition === 'defer') {
     if (policy.deferralNeedsApproval) throw badRequest('Ask Technical for a postponement to dry dock');
@@ -180,7 +181,7 @@ async function leaveOpen(tx: Tx, who: RequestIdentity, j: Record<string, any>, b
             due_on = coalesce($7::date, due_on), due_hours = case when $7::date is null then due_hours end,
             dry_dock = dry_dock or $7::date is not null, postponed_at = case when $7::date is null then postponed_at else now() end where id = $1`,
     [j.id, b.findings, b.requisitionRef, b.defectRef, b.crewName, b.crewNo, dock]);
-  const { evidence: _, ...said } = b;
+  const { evidence: _, result: __, ...said } = b;
   await recordAudit(tx, who, { entityType: JOB, entityId: j.id, entityRef: j.ref, action: b.disposition === 'defer' ? 'defer_to_dry_dock' : 'partial_close',
     before: { dueOn: j.due_on, dueHours: j.due_hours && Number(j.due_hours) }, after: { ...said, dueOn: dock ?? j.due_on, files } });
 }

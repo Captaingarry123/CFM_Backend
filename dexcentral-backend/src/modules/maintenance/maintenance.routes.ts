@@ -78,7 +78,7 @@ const toPlan = (p: Record<string, any>) => ({
 });
 
 const toEquipment = (e: Record<string, any>) => ({
-  id: e.id, code: e.code, name: e.name, maker: e.maker, model: e.model, serialNo: e.serial_no, critical: e.critical, status: e.status,
+  id: e.id, code: e.code, name: e.name, maker: e.maker, model: e.model, serialNo: e.serial_no, uid: e.uid, isoTag: e.iso_tag, critical: e.critical, status: e.status,
   hours: e.read_on ? { counter: num(e.counter_hours), total: num(e.total_hours), readOn: e.read_day } : null, plans: e.plans, openJobs: e.open_jobs,
 });
 const EQUIPMENT = `select e.*, h.read_on, h.read_on::text as read_day, h.counter_hours, h.total_hours,
@@ -89,7 +89,7 @@ const EQUIPMENT = `select e.*, h.read_on, h.read_on::text as read_day, h.counter
 const ofVessel = pageQuery.extend({ vesselId: uuid, equipmentId: uuid.optional(), code: z.string().max(30).optional() });
 const jobQuery = ofVessel.extend({
   state: z.enum(['open', 'closed', 'all']).default('open'), due: z.enum(['partial', 'overdue', 'due', 'postponed', 'scheduled', 'awaiting_verification']).optional(),
-  department: z.enum(DEPARTMENTS).optional(), mine: z.enum(['true']).optional(), dryDock: z.enum(['true']).optional(), statutory: z.enum(['true']).optional(),
+  department: z.enum(DEPARTMENTS).optional(), mine: z.enum(['true']).optional(), corrective: z.enum(['true']).optional(), dryDock: z.enum(['true']).optional(), statutory: z.enum(['true']).optional(),
   from: z.string().date().optional(), to: z.string().date().optional(),
 });
 const LISTED = { open: ['open', 'awaiting_verification'], closed: ['done', 'cancelled'], all: ['open', 'awaiting_verification', 'done'] };
@@ -256,12 +256,12 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       await assertVesselReadable(tx, who, q.vesselId);
       const params = [q.vesselId, LISTED[q.state], q.department ?? null, q.mine ? who.roleKey : null,
-        !!q.dryDock, !!q.statutory, q.equipmentId ?? null, like(q.search), q.due ?? null, startsWith(q.code), q.from ?? null, q.to ?? null];
+        !!q.dryDock, !!q.statutory, q.equipmentId ?? null, like(q.search), q.due ?? null, startsWith(q.code), q.from ?? null, q.to ?? null, !!q.corrective];
       const on = { open: 'j.expected_on', closed: 'coalesce(j.done_day, j.closed_at::date::text)', all: `case when j.status = 'open' then j.expected_on else j.done_day end` }[q.state];
       const where = `j.vessel_id = $1 and j.status = any($2) and ($3::text is null or j.department = $3) and ($4::text is null or j.role_key = $4)
         and (not $5::boolean or j.dry_dock) and (not $6::boolean or j.statutory) and ($7::uuid is null or j.equipment_id = $7)
         and ($8::text is null or j.title ilike $8 or j.ref ilike $8 or j.equipment_name ilike $8 or j.equipment_code ilike $8) and ($9::text is null or j.state = $9 or ($9 = 'partial' and j.status = 'open' and j.progress_note is not null))
-        and ($10::text is null or j.equipment_code like $10) and ($11::text is null or ${on} >= $11) and ($12::text is null or ${on} <= $12)`;
+        and ($10::text is null or j.equipment_code like $10) and ($11::text is null or ${on} >= $11) and ($12::text is null or ${on} <= $12) and (not $13::boolean or j.plan_id is null)`;
       const order = q.state === 'closed' ? 'j.closed_at desc, j.id' : `array_position(array['overdue', 'awaiting_verification', 'due', 'postponed', 'scheduled', 'done'], j.state), j.expected_on nulls last, j.ref`;
       const list = await page(tx, `select * from (${JOBS}) j`, where, order, params, q, toJob);
       const counts = await tx.query(
