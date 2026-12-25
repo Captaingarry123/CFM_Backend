@@ -91,6 +91,8 @@ export const MANAGEMENT_WORKFLOWS: Record<string, WorkflowDef> = {
     ruleKey: (data) => (data.inBudget ? 'spending-requests' : 'spending-unbudgeted'), ownRequest: true, skipVacant: true, refDepartment: 'raiser', vessel: 'optional',
     data: z.object({
       kind: z.enum(['capex', 'dry-docking', 'repair', 'over-budget', 'service-contract', 'other']),
+      /** null = not chosen yet, which the sender has to say. */
+      supplier: z.string().trim().min(2).max(200).nullable(),
       amount: money.positive(),
       currency,
       inBudget: z.boolean(),
