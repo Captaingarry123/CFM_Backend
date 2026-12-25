@@ -1,5 +1,5 @@
 /**
- * Rules of the QHSE office forms in the starter library that the field types
+ * Rules of the office forms in the starter library that the field types
  * cannot express: which must name a vessel, and answers that contradict each other.
  * A false drill or inspection record is a finding in the next audit.
  *
@@ -9,9 +9,12 @@ import { badRequest } from '../../shared/errors.js';
 
 export const DRILL = 'drill-observed-office';
 export const INSPECTION = 'inspection-record';
-const NEEDS_VESSEL = ['incident-report', 'incident-report-office', DRILL, INSPECTION];
+const NEEDS_VESSEL = ['incident-report', 'incident-report-office', DRILL, INSPECTION, 'technical-job-order', 'defect-report-office'];
 /** Their review passes over a shore position that nobody holds. */
-const PASSES_OVER_VACANT = [...NEEDS_VESSEL, 'safety-circular'];
+const PASSES_OVER_VACANT = [
+  ...NEEDS_VESSEL, 'safety-circular', 'root-cause-analysis', 'noon-report', 'engine-noon-report', 'stores-requisition',
+  'crew-appraisal', 'certificate-renewal', 'non-conformity-vessel',
+];
 /** When it happened. Only for forms filled in online: a ship's clock may be wrong. */
 const HAPPENED_AT: Record<string, string> = { 'incident-report-office': 'occurredAt', [DRILL]: 'heldAt', [INSPECTION]: 'inspectedAt' };
 const CLOCK_TOLERANCE = 5 * 60_000;

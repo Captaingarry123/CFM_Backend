@@ -50,6 +50,21 @@ sees in `receipts` which ships have signed. Cancelling a sent circular withdraws
 `drill-observed-office` and `inspection-record` are plain office forms; answers that
 contradict each other are refused (`office-forms.ts`).
 
+## Ship and technical forms
+
+`starter-ship-forms.ts` holds the ship's daily forms (permits, noon reports, work orders,
+requisitions, crew and galley), `starter-technical-forms.ts` the technical office's.
+Answers that contradict each other are refused in `ship-forms.ts`.
+
+`oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
+board is written, because the book itself needs flag approval to be electronic.
+
+An appraisal or a complaint is about a person: on board only its author, the Master and
+the rank it waits on can open it (`CONFIDENTIAL` in `access.ts`).
+
+A client that installed the library earlier keeps its own versions of the forms: running
+the install again adds the new ones, but does not change who may fill in the old ones.
+
 ## Tables (migration `100_forms.sql`)
 
 | Table | Holds |
@@ -92,7 +107,7 @@ Who sees which record is written out at the top of `access.ts`.
 
 ## Test
 
-`npm test` runs `test/forms.test.ts` and `test/incidents.test.ts` against a real PostgreSQL.
+`npm test` runs `test/*forms.test.ts` and `test/incidents.test.ts` against a real PostgreSQL.
 
 ## Filled in offline on board
 

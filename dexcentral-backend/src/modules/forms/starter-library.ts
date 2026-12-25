@@ -13,34 +13,14 @@
  * electronic record book needs flag approval. The garbage handover receipt is a
  * supporting record the ship keeps alongside the Garbage Record Book.
  *
- * First 14 of the 40 in the plan; the rest follow once Ganesh confirms the list.
+ * The daily and engine-room forms of the ship are in starter-ship-forms.ts, the
+ * technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * follows once Ganesh confirms it.
  */
-import type { FieldDef } from './fields.js';
 import { CLEAN, DETAINED, DRILL, INSPECTION } from './office-forms.js';
-
-export interface StarterForm {
-  key: string;
-  side: 'vessel' | 'office';
-  departmentCode: string;
-  category: string;
-  code: string;
-  title: string;
-  basis: 'format' | 'required' | 'sms';
-  legalReference?: string;
-  fields: FieldDef[];
-  filledBy: string[];
-  reviewChain: string[];
-}
-
-const ALL_RANKS = [
-  'master', 'chief-officer', 'second-officer', 'third-officer', 'chief-engineer', 'second-engineer', 'third-engineer',
-  'eto', 'bosun', 'ab-os', 'oiler-wiper', 'cook-steward',
-];
-const OFFICERS = ['master', 'chief-officer', 'second-officer', 'third-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'eto'];
-
-const f = (key: string, label: string, type: FieldDef['type'], extra: Partial<FieldDef> = {}): FieldDef =>
-  ({ key, label, type, required: false, ...extra }) as FieldDef;
-const req = (key: string, label: string, type: FieldDef['type'], extra: Partial<FieldDef> = {}) => f(key, label, type, { ...extra, required: true });
+import { ALL_RANKS, f, OFFICERS, req, type StarterForm } from './starter-helpers.js';
+import { SHIP_FORMS } from './starter-ship-forms.js';
+import { TECHNICAL_FORMS } from './starter-technical-forms.js';
 
 const LOCATIONS = [
   'Bridge', 'Main deck', 'Forecastle', 'Poop deck / mooring station', 'Cargo hold / tank', 'Pump room', 'Engine room',
@@ -106,7 +86,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       f('sparesNeeded', 'Spares or service needed', 'textarea', { section: '3. Action' }),
       f('repairBy', 'Repair needed by', 'date', { section: '3. Action' }),
     ],
-    filledBy: ['chief-engineer', 'second-engineer', 'chief-officer', 'eto', 'master'],
+    filledBy: ALL_RANKS,
     reviewChain: ['master', 'tech-superintendent'],
   },
   {
@@ -150,7 +130,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
         section: '4. Action and notifications', options: ['Company / DPA', 'Flag state', 'Class', 'Coastal state', 'P&I', 'Charterers'],
       }),
     ],
-    filledBy: ['master', 'chief-officer', 'chief-engineer'],
+    filledBy: OFFICERS,
     reviewChain: ['master', 'safety-manager', 'dpa'],
   },
   {
@@ -191,7 +171,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       f('equipmentUsed', 'Equipment used and tested', 'textarea', { section: '2. Participation' }),
       req('lessons', 'Observations and lessons learned', 'textarea', { section: '3. Review' }),
     ],
-    filledBy: ['master', 'chief-officer'],
+    filledBy: ['master', 'chief-officer', 'second-officer', 'third-officer', 'vessel-safety-officer'],
     reviewChain: ['master', 'safety-supt'],
   },
   {
@@ -239,7 +219,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       }),
       req('remarks', 'Remarks of the inspector', 'textarea', { section: '2. Result' }),
     ],
-    filledBy: QHSE_OFFICE,
+    filledBy: [...QHSE_OFFICE, 'marine-superintendent', 'tech-superintendent', 'port-captain'],
     reviewChain: ['qhse-manager', 'dpa'],
   },
   {
@@ -251,7 +231,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
       req('priority', 'Priority', 'select', { options: ['For information', 'Urgent', 'Immediate action'] }),
       req('instructions', 'Instructions for the Master and Chief Engineer', 'textarea'),
     ],
-    filledBy: QHSE_OFFICE,
+    filledBy: [...QHSE_OFFICE, 'tech-director'],
     reviewChain: ['qhse-manager', 'dpa'],
   },
   {
@@ -371,7 +351,10 @@ export const STARTER_LIBRARY: StarterForm[] = [
       req('dueDate', 'Corrective action due', 'date'),
       f('responsible', 'Responsible person', 'text'),
     ],
-    filledBy: ['dpa', 'qhse-manager', 'safety-manager', 'safety-supt', 'fleet-safety-officer', 'vetting-coordinator', 'psc-coordinator'],
+    filledBy: ['dpa', 'qhse-manager', 'safety-manager', 'safety-supt', 'fleet-safety-officer', 'vetting-coordinator', 'psc-coordinator',
+      'tech-director', 'tech-superintendent', 'marine-superintendent', 'port-engineer'],
     reviewChain: ['dpa'],
   },
+  ...SHIP_FORMS,
+  ...TECHNICAL_FORMS,
 ];

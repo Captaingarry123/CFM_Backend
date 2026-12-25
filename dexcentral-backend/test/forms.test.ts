@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ago, as, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
+import { STARTER_LIBRARY } from '../src/modules/forms/starter-library.js';
 import { reviewRefusal } from '../src/modules/forms/review.js';
 
 let env: TestEnv;
@@ -77,7 +78,7 @@ describe('starter library and catalogue', () => {
   it('installs once; a second install skips what is there', async () => {
     const first = await api(adminA, 'POST', '/api/v2/forms/starter-library/install', {});
     expect(first.status).toBe(200);
-    expect(first.body.installed.length).toBe(14);
+    expect(first.body.installed.length).toBe(STARTER_LIBRARY.length);
     const again = await api(adminA, 'POST', '/api/v2/forms/starter-library/install', {});
     expect(again.body.installed).toEqual([]);
     const all = await api(adminA, 'GET', '/api/v2/forms/templates');

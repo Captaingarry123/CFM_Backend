@@ -8,6 +8,8 @@
  *   - Vessel records: only on vessels the user may see (visibleVesselIds), and then
  *       shipboard heads of department (Master, Chief Officer, Chief Engineer,
  *       Second Engineer): every record of their vessel;
+ *       A crew appraisal or a complaint is about a person, so on board only its
+ *       author, the Master and the rank it waits on see it;
  *       other ranks: their own records and records waiting on their rank;
  *       shore staff: records whose review chain includes their department,
  *       plus directors and the DPA (level 1-2), who oversee every department.
@@ -29,6 +31,8 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
 
 export const SHIPBOARD_HEADS = ['master', 'chief-officer', 'chief-engineer', 'second-engineer'];
+/** About a named person: not for the other heads of department on board. */
+export const CONFIDENTIAL = ['crew-appraisal', 'onboard-complaint'];
 const TEMPLATE_OWNERS = ['dpa', 'qhse-manager'];
 
 export interface Viewer {
@@ -70,8 +74,8 @@ export function visibleRecordsSql(viewer: Viewer, params: unknown[], { circulars
 
   let vesselRule: string;
   if (who.scope === 'own_vessel') {
-    vesselRule = SHIPBOARD_HEADS.includes(who.roleKey)
-      ? onMyVessels
+    vesselRule = who.roleKey === 'master' ? onMyVessels : SHIPBOARD_HEADS.includes(who.roleKey)
+      ? `(${onMyVessels} and (r.waiting_role = ${p(who.roleKey)} or coalesce(t.starter_key, '') <> all(${p(CONFIDENTIAL)}::text[])))`
       : `(${onMyVessels} and r.waiting_role = ${p(who.roleKey)})`;
   } else if (senior) {
     vesselRule = onMyVessels;
