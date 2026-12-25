@@ -13,7 +13,7 @@
  *       author, the Master and the rank it waits on see it;
  *       other ranks: their own records and records waiting on their rank;
  *       everyone on board: a muster list or watch schedule once it was accepted;
- *       officers of the watch: also voyage and cargo plans once accepted, and the other
+ *       officers of the watch: also the Master's orders, voyage and cargo plans once accepted, and the other
  *       voyage and cargo records once sent;
  *       shore staff: records whose review chain includes their department,
  *       plus directors and the DPA (level 1-2), who oversee every department.
@@ -33,6 +33,7 @@ import type { Tx } from '../../db/pool.js';
 import { forbidden, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
+import { ORDERS } from './orders.js';
 import { POSTED } from './posted-lists.js';
 import { WATCH_READS_ACCEPTED, WATCH_READS_SENT } from './voyage-forms.js';
 
@@ -84,7 +85,7 @@ export function visibleRecordsSql(viewer: Viewer, params: unknown[], { circulars
   if (who.scope === 'own_vessel') {
     vesselRule = who.roleKey === 'master' ? onMyVessels : SHIPBOARD_HEADS.includes(who.roleKey)
       ? `(${onMyVessels} and (r.waiting_role = ${p(who.roleKey)} or coalesce(t.starter_key, '') <> all(${p(CONFIDENTIAL)}::text[])))`
-      : `(${onMyVessels} and (r.waiting_role = ${p(who.roleKey)} or (r.status = 'closed' and t.starter_key = any(${p(onWatch ? [...POSTED, ...WATCH_READS_ACCEPTED] : POSTED)}::text[]))${
+      : `(${onMyVessels} and (r.waiting_role = ${p(who.roleKey)} or (r.status = 'closed' and t.starter_key = any(${p(onWatch ? [...POSTED, ...ORDERS, ...WATCH_READS_ACCEPTED] : POSTED)}::text[]))${
           onWatch ? ` or t.starter_key = any(${p(WATCH_READS_SENT)}::text[])` : ''}))`;
   } else if (senior) {
     vesselRule = onMyVessels;

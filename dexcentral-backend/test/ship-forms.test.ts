@@ -336,3 +336,81 @@ describe('voyage and cargo', () => {
     expect((await send('third-officer', 'departure-checks', { ...checks, action: 'Plan accepted at 10:00' })).status).toBe(200);
   });
 });
+
+describe("the Master's orders", () => {
+  const night = (extra = {}) => ({ validFrom: '2026-12-25', orders: 'Keep to the track', callMaster: 'At the pilot station', ...extra });
+  it('wait for every officer of the watch until each signed, and only the newest', async () => {
+    const old = await send('master', 'night-orders', night());
+    expect(old.body.status, JSON.stringify(old.body)).toBe('closed');
+    expect(await inbox('third-officer')).toContain(old.body.id);
+    const { body: { id } } = await send('master', 'night-orders', night({ orders: 'Slow down at 02:00' }));
+    expect(await inbox('third-officer')).not.toContain(old.body.id);
+    expect(await inbox('chief-engineer')).not.toContain(id);
+    expect((await open('third-officer', id)).body.canAcknowledge).toBe(true);
+    expect((await open('cook-steward', id)).status).toBe(404);
+    expect((await act('master', id, 'acknowledge')).status).toBe(403);
+
+    const twice = await Promise.all([act('third-officer', id, 'acknowledge'), act('third-officer', id, 'acknowledge')]);
+    expect(twice.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await inbox('third-officer')).not.toContain(id);
+    expect(await inbox('chief-officer')).toContain(id);
+    const seen = (await open('master', id)).body;
+    expect(seen.signatures).toMatchObject([{ name: 'Test chief-officer', at: null }, { name: 'Test third-officer', at: expect.any(String) }]);
+    expect(seen.canAcknowledge).toBe(false);
+    expect((await send('chief-officer', 'night-orders', night())).status).toBe(403);
+  });
+});
+
+describe('stability, dangerous goods, mooring and bunkers', () => {
+  const all = (key: string, answer = 'yes') => Object.fromEntries(
+    (tpl[key].version.fields.find((x: any) => x.key === 'checks').options as string[]).map((o, i) => [o, i ? 'yes' : answer]));
+  const refused = async (who: string, key: string, values: object) => { const r = await send(who, key, values); expect(r.status).toBe(400); return r.body.message; };
+
+  it('a stability condition outside a limit is refused', async () => {
+    const good = { condition: 'Departure', port: 'Mumbai', calculatedAt: ago(1), displacement: 41000, draftForward: 9, draftAft: 9.4, draftAllowed: 10, gm: 1.8, gmRequired: 0.15, bending: 70, shear: 55, otherCriteria: true };
+    expect((await send('chief-officer', 'stability-condition', good)).body.waitingOn.roleKey).toBe('master');
+    expect(await refused('chief-officer', 'stability-condition', { ...good, gm: 0.1 })).toMatch(/GM of 0.1/);
+    expect(await refused('chief-officer', 'stability-condition', { ...good, shear: -101 })).toMatch(/shear force/);
+    expect(await refused('chief-officer', 'stability-condition', { ...good, draftAft: 11.2 })).toMatch(/load line/);
+    expect(await refused('chief-officer', 'stability-condition', { ...good, otherCriteria: false })).toMatch(/criteria/);
+  });
+
+  it('ballast, dangerous goods, mooring and anchor records need what an inspector asks for', async () => {
+    const ballast = { operation: 'Discharge to the sea', startedAt: ago(2), endedAt: ago(1), position: 'Mumbai', tanks: [{ tank: 'WBT 1', quantity: 300 }], treated: true, bookWritten: true };
+    expect((await send('third-officer', 'ballast-water-entry', ballast)).status).toBe(200);
+    expect(await refused('third-officer', 'ballast-water-entry', { ...ballast, treated: false })).toMatch(/why/);
+    const item = { un: 'UN 1263', name: 'PAINT', hazard: '3', group: 'II', quantity: 400, stowage: 'Bay 02' };
+    const goods = { port: 'Mumbai', goods: [item], checks: all('dangerous-goods-list'), emergencyContact: '+91 22 0000' };
+    expect((await send('chief-officer', 'dangerous-goods-list', goods)).status).toBe(200);
+    expect(await refused('chief-officer', 'dangerous-goods-list', { ...goods, goods: [{ ...item, un: '126' }] })).toMatch(/four digits/);
+    const mooring = (condition: string, extra = {}) => ({ inspectedOn: '2026-12-20', items: [{ item: 'Line 3', condition, finding: 'Two strands cut' }], ...extra });
+    expect(await refused('chief-officer', 'mooring-inspection', mooring('Take out of use'))).toMatch(/taken out of use/);
+    // The Chief Officer wrote it, so it goes to the Master.
+    expect((await send('chief-officer', 'mooring-inspection', mooring('Take out of use', { action: 'Replaced' }))).body.waitingOn.roleKey).toBe('master');
+    const anchor = { port: 'Fujairah', anchor: 'Port', letGo: ago(3), position: "25°10'N 056°25'E", shackles: 6, depth: 80, aweigh: ago(4) };
+    expect(await refused('third-officer', 'anchor-log', anchor)).toMatch(/end after/);
+  });
+
+  it('bunkers: no start with an open check or a tank too full, and the delivery note is kept', async () => {
+    const line = { product: 'VLSFO', quantity: 300, tank: 'FO 2 P', filled: 84 };
+    const checks = { port: 'Fujairah', supplier: 'Barge One', fuel: [line], maxFill: 85, rate: 200, stopSignal: 'VHF 17, STOP', checks: all('bunker-checks') };
+    expect((await send('second-engineer', 'bunker-checks', checks)).body.waitingOn.roleKey).toBe('chief-engineer');
+    expect(await refused('second-engineer', 'bunker-checks', { ...checks, fuel: [{ ...line, filled: 92 }] })).toMatch(/92 % full/);
+    expect(await refused('second-engineer', 'bunker-checks', { ...checks, checks: all('bunker-checks', 'no') })).toMatch(/every check/);
+    const note = (await evidenceFrom(env.app, tok['second-engineer']!, 'bdn.pdf')).map((x) => ({ ...x, name: 'bdn.pdf' }));
+    const got = { port: 'Fujairah', startedAt: ago(2), endedAt: ago(1), supplier: 'Gulf Fuel, Fujairah, +971 9', noteNumber: 'B-77', product: 'VLSFO', quantity: 300, shipFigure: 298,
+      density: 940, sulphur: 0.47, tanks: 'FO 2 P', declaration: true, sampleSeal: 'S-1', note };
+    expect(await refused('second-engineer', 'bunker-delivery', { ...got, note: [] })).toBeTruthy();
+    expect(await refused('second-engineer', 'bunker-delivery', { ...got, sulphur: 2.8 })).toMatch(/sulphur above 0.5/);
+    expect((await send('second-engineer', 'bunker-delivery', got)).status).toBe(200);
+  });
+
+  it('soundings and condition readings are checked against capacity and limit', async () => {
+    const tank = { tank: 'FO 1', content: 'VLSFO', quantity: 120, unit: 't', capacity: 400 };
+    expect((await send('third-engineer', 'tank-soundings', { takenAt: ago(1), tanks: [tank] })).status).toBe(200);
+    expect(await refused('third-engineer', 'tank-soundings', { takenAt: ago(1), tanks: [{ ...tank, quantity: 420 }] })).toMatch(/more than the tank holds/);
+    const reading = { takenOn: '2026-12-20', kind: 'Vibration', readings: [{ equipment: 'Turbocharger', value: 9, limit: 7 }] };
+    expect(await refused('second-engineer', 'condition-readings', reading)).toMatch(/over its limit/);
+    expect((await send('second-engineer', 'condition-readings', { ...reading, action: 'Bearing ordered' })).status).toBe(200);
+  });
+});
