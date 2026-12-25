@@ -71,6 +71,11 @@ resource "aws_cloudfront_distribution" "this" {
     compress                   = true
     cache_policy_id            = local.cache_optimized
     response_headers_policy_id = local.security_headers_policy
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.spa_routes.arn
+    }
   }
 
   # The API is never cached: every response depends on who is signed in.
@@ -83,18 +88,6 @@ resource "aws_cloudfront_distribution" "this" {
     compress                 = true
     cache_policy_id          = local.caching_disabled
     origin_request_policy_id = local.all_viewer_except_host
-  }
-
-  # React routes like /client-admin/users are not files: serve index.html for them.
-  custom_error_response {
-    error_code         = 403
-    response_code      = 200
-    response_page_path = "/index.html"
-  }
-  custom_error_response {
-    error_code         = 404
-    response_code      = 200
-    response_page_path = "/index.html"
   }
 
   restrictions {
@@ -122,4 +115,23 @@ resource "aws_s3_bucket_policy" "web" {
       Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.this.arn } }
     }]
   })
+}
+
+# React routes like /client-admin/users are not files: send them to index.html.
+# Done here, on the website behaviour only, and not with custom_error_response:
+# that applies to the whole distribution and would turn the API's own 403 and
+# 404 answers into index.html with status 200.
+resource "aws_cloudfront_function" "spa_routes" {
+  name    = "${local.name}-spa-routes"
+  runtime = "cloudfront-js-2.0"
+  publish = true
+  comment = "Serve index.html for app routes (paths without a file extension)"
+  code    = <<-JS
+    function handler(event) {
+      var req = event.request;
+      var last = req.uri.split('/').pop();
+      if (last.indexOf('.') === -1) req.uri = '/index.html';
+      return req;
+    }
+  JS
 }
