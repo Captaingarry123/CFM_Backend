@@ -14,6 +14,7 @@
  *     So a crewing officer does not see engine-room permits, and an office
  *     superintendent sees only the vessels in their portfolio.
  *   - Office records: users of the form's department, plus directors and the DPA.
+ *     A safety circular, once approved: also everyone on board the ships it was sent to.
  *
  * Starting a form: the user's role must be in the version's filled_by list.
  * Vessel forms are started only on board, for the user's own vessel. Office
@@ -53,9 +54,10 @@ export function requireTemplateOwner(who: RequestIdentity): void {
 /**
  * SQL condition limiting form_records r (joined with form_templates t and
  * form_template_versions v) to what the viewer may see. Appends its values to
- * params, so it composes with the caller's own filters.
+ * params, so it composes with the caller's own filters. `circulars: false` leaves out
+ * what a ship sees only because a circular was sent to it, for the office's own history.
  */
-export function visibleRecordsSql(viewer: Viewer, params: unknown[]): string {
+export function visibleRecordsSql(viewer: Viewer, params: unknown[], { circulars = true } = {}): string {
   const { who } = viewer;
   const p = (value: unknown) => { params.push(value); return `$${params.length}`; };
   const me = p(who.userId);
@@ -78,9 +80,13 @@ export function visibleRecordsSql(viewer: Viewer, params: unknown[]): string {
   }
   // Office records may name a vessel (an inspection report, an NCR); they stay
   // with the department that owns the form. Ship staff never see office records
-  // unless forwarded to them.
+  // unless forwarded to them, or a circular that was sent to their ship.
   let officeRule: string;
-  if (who.scope === 'own_vessel') officeRule = 'false';
+  if (who.scope === 'own_vessel') {
+    officeRule = circulars
+      ? `exists (select 1 from circular_receipts cr where cr.record_id = r.id and cr.vessel_id = any(${p(viewer.vessels ?? [])}::uuid[]))`
+      : 'false';
+  }
   else if (senior) officeRule = 'true';
   else officeRule = `t.department_code = ${p(who.departmentCode)}`;
   return `(${notOthersDraft} and (${mine} or (t.side = 'vessel' and ${vesselRule}) or (t.side = 'office' and ${officeRule})))`;
@@ -104,7 +110,7 @@ export async function assertFormAuditVisible(tx: Tx, who: RequestIdentity, entit
   }
   const viewer = await loadViewer(tx, who);
   const params: unknown[] = [entityId];
-  const vis = visibleRecordsSql(viewer, params);
+  const vis = visibleRecordsSql(viewer, params, { circulars: false });
   const r = await tx.query(
     `select 1 from form_records r join form_templates t on t.id = r.template_id
        join form_template_versions v on v.id = r.template_version_id where r.id = $1 and ${vis}`, params,

@@ -28,7 +28,9 @@ import { recordAudit } from '../audit/audit.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { canStart, loadViewer, requireTemplateOwner, visibleRecordsSql, type Viewer } from './access.js';
 import { checkValues, type FieldDef } from './fields.js';
+import { canSign, CIRCULAR, isShipCopy, loadReceipts, sendToShips, SIGNS_ON_BOARD, signOnBoard } from './circulars.js';
 import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, lockIncidents } from './incidents.js';
+import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.js';
 import { reviewRefusal } from './review.js';
 
 const STATUSES = ['draft', 'submitted', 'under_review', 'returned', 'closed', 'void'] as const;
@@ -81,10 +83,10 @@ export function nextStep(chain: string[], from: number, authorRole: string): num
   return -1;
 }
 
-/** The next review step. Incident reports also pass over positions that nobody holds (incidents.ts). */
+/** The next review step. QHSE forms also pass over positions that nobody holds. */
 async function stepAfter(tx: Tx, rec: FormRecord, from: number): Promise<{ step: number; skipped: string[] }> {
   const step = nextStep(rec.reviewChain, from, rec.createdBy.roleKey);
-  if (step === -1 || !isIncidentForm(rec.template.starterKey)) return { step, skipped: [] };
+  if (step === -1 || !passesOverVacant(rec.template.starterKey)) return { step, skipped: [] };
   return firstHeldStep(tx, rec.reviewChain, step, rec.createdBy.roleKey);
 }
 
@@ -109,6 +111,18 @@ async function addEvent(tx: Tx, who: Actor, recordId: string, action: string,
 
 async function noteSkipped(tx: Tx, who: Actor, recordId: string, skipped: string[]) {
   if (skipped.length) await addEvent(tx, who, recordId, 'commented', { comment: `Nobody holds this position, so it was passed over: ${skipped.join(', ')}` });
+}
+
+/** A circular goes to the ships at the moment it is approved, in the same transaction. */
+async function publish(tx: Tx, who: Actor, rec: FormRecord) {
+  if (rec.template.starterKey !== CIRCULAR) return;
+  const ships = await sendToShips(tx, who, rec.id, rec.vessel?.id ?? null);
+  await addEvent(tx, who, rec.id, 'sent', { comment: `Sent to ${ships} ${ships === 1 ? 'ship' : 'ships'}` });
+}
+
+/** The office talks about a circular in its own history; a ship answers by signing, or with a form of its own. */
+function officeOnly(viewer: Viewer, rec: FormRecord) {
+  if (isShipCopy(viewer, rec.template.starterKey)) throw forbidden('A circular can only be read and signed on board');
 }
 
 async function loadHistory(tx: Tx, recordId: string) {
@@ -172,7 +186,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         if (who.scope !== 'own_vessel') throw forbidden('Vessel forms are filled on board');
         if (!body.vesselId) throw badRequest('Choose the vessel');
       }
-      if (isIncidentForm(t.starter_key) && !body.vesselId) throw badRequest('Choose the vessel');
+      if (needsVessel(t.starter_key) && !body.vesselId) throw badRequest('Choose the vessel');
       if (body.vesselId && viewer.vessels && !viewer.vessels.includes(body.vesselId)) throw forbidden('You do not work on this vessel');
       checkValues(t.fields, body.values, false);
       const source = body.raisedFromRecordId ? await loadVisible(tx, viewer, body.raisedFromRecordId) : null;
@@ -234,6 +248,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       }
       if (!['draft', 'returned'].includes(rec.status)) throw conflict('This form has already been submitted');
       checkValues(rec.fields, rec.values as Record<string, unknown>, true);
+      checkOfficeForm(rec.template.starterKey, rec.values);
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
         : null;
@@ -261,7 +276,10 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       }
       await addEvent(tx, who, id, 'submitted', { comment: [body.comment, notRepeated].filter(Boolean).join('\n') || null });
       await noteSkipped(tx, who, id, skipped);
-      if (step === -1) await addEvent(tx, who, id, 'closed', { comment: 'No review needed for this form' });
+      if (step === -1) {
+        await addEvent(tx, who, id, 'closed', { comment: 'No review needed for this form' });
+        await publish(tx, who, rec);
+      }
       const after = await loadVisible(tx, viewer, id);
       await audit(tx, who, after, 'submit', { status: rec.status }, { status: after.status, reference, waitingOn: after.waitingOn, ...(notRepeated ? { differentFrom: body.differentFrom } : {}) });
       return strip(after);
@@ -285,6 +303,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
              updated_at = now() where id = $1`, [id, who.userId],
         );
         await addEvent(tx, who, id, 'closed', { comment: body.comment });
+        await publish(tx, who, rec);
       } else {
         await tx.query(
           `update form_records set status = 'under_review', waiting_step = $2, waiting_role = $3, updated_at = now() where id = $1`,
@@ -342,6 +361,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
       const rec = await loadVisible(tx, viewer, id);
+      officeOnly(viewer, rec);
       const u = await tx.query<{ status: string }>('select status from users where id = $1', [body.userId]);
       if (!u.rows[0] || u.rows[0].status !== 'active') throw badRequest('Choose an active colleague');
       await tx.query(
@@ -362,12 +382,32 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
     const result = await withContext(db, who, async (tx) => {
       const viewer = await loadViewer(tx, who);
       const rec = await loadVisible(tx, viewer, id);
+      officeOnly(viewer, rec);
       await addEvent(tx, who, id, 'commented', { comment: body.comment });
       await audit(tx, who, rec, 'comment', undefined, { comment: body.comment });
       return { history: await loadHistory(tx, id) };
     });
     reply.code(201);
     return result;
+  });
+
+  /** The Master signs that a circular was read on board. */
+  app.post('/api/v2/forms/records/:id/acknowledge', async (req) => {
+    const who = actor(req);
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    return withContext(db, who, async (tx) => {
+      const viewer = await loadViewer(tx, who);
+      const rec = await loadVisible(tx, viewer, id);
+      if (rec.template.starterKey !== CIRCULAR) throw badRequest('Only a circular is signed as read');
+      if (who.roleKey !== SIGNS_ON_BOARD) throw forbidden('Only the Master signs for the ship');
+      if (rec.status !== 'closed') throw conflict('This circular was withdrawn');
+      const signed = await signOnBoard(tx, viewer, id);
+      if (!signed.length) throw conflict('This circular is already signed for your ship');
+      const text = `Read on board ${signed.join(', ')}`;
+      await addEvent(tx, who, id, 'acknowledged', { comment: text });
+      await audit(tx, who, rec, 'acknowledge', undefined, { ships: signed });
+      return { receipts: await loadReceipts(tx, viewer, id) };
+    });
   });
 
   /** Cancel a record that should not exist. Kept, marked void, with the reason. */
@@ -400,6 +440,12 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       const rec = await loadVisible(tx, viewer, id);
       const params: unknown[] = [id];
       const vis = visibleRecordsSql(viewer, params);
+      const receipts = rec.template.starterKey === CIRCULAR ? await loadReceipts(tx, viewer, id) : [];
+      if (isShipCopy(viewer, rec.template.starterKey)) {
+        // The circular without the names, comments and follow-up of the office.
+        return { ...strip(rec), fields: rec.fields, history: [], raisedRecords: [], canEdit: false, canReview: false,
+          receipts, canAcknowledge: canSign(viewer, rec.status, receipts), shipCopy: true };
+      }
       const raised = await tx.query(`${SELECT} where r.raised_from_record_id = $1 and ${vis} order by r.created_at`, params);
       return {
         ...strip(rec),
@@ -408,6 +454,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
         raisedRecords: raised.rows.map((r) => { const x = toRecord(r); return { id: x.id, reference: x.reference, title: x.template.title, status: x.status }; }),
         canEdit: rec.createdBy.id === who.userId && ['draft', 'returned'].includes(rec.status),
         canReview: (await reviewRefusal(tx, who, rec)) === null,
+        receipts, canAcknowledge: false, shipCopy: false,
       };
     });
   });

@@ -39,6 +39,17 @@ the moment it is sent. A shore position nobody holds is passed over, and the his
 says so. The offline outbox must keep a report refused with `possible_duplicate` and
 put the question to its author; it must never drop it.
 
+## Safety circulars: approved ashore, signed on board
+
+`safety-circular` is an office form. When its last approver closes it, it goes to the
+vessel it names or, without one, to every active vessel (`circulars.ts`, table
+`circular_receipts`). Everyone on board can then read it, without the office's comments.
+It waits in the Master's Live Inbox until `POST /records/:id/acknowledge`. The office
+sees in `receipts` which ships have signed. Cancelling a sent circular withdraws it.
+
+`drill-observed-office` and `inspection-record` are plain office forms; answers that
+contradict each other are refused (`office-forms.ts`).
+
 ## Tables (migration `100_forms.sql`)
 
 | Table | Holds |
@@ -46,7 +57,7 @@ put the question to its author; it must never drop it.
 | `form_templates` | The client's catalogue: department, vessel or office side, category, code (the TYPE in reference numbers), title, legal basis |
 | `form_template_versions` | Fields, who may fill, review chain. Never changed once written |
 | `form_records` | Each saved form: values, status, which role it waits on |
-| `form_record_events` | The history thread: created, submitted, accepted, returned, closed, commented, forwarded, raised, voided. Append-only |
+| `form_record_events` | The history thread: created, submitted, accepted, returned, closed, commented, forwarded, raised, voided, sent, acknowledged. Append-only |
 | `form_record_participants` | People a record was forwarded to |
 
 ## Routes
@@ -65,6 +76,7 @@ put the question to its author; it must never drop it.
 | POST | /api/v2/forms/records/:id/submit | author |
 | POST | /api/v2/forms/records/:id/accept, /return | the role it waits on |
 | POST | /api/v2/forms/records/:id/forward, /comments | anyone who can see it |
+| POST | /api/v2/forms/records/:id/acknowledge | Master, a circular sent to their ship |
 | POST | /api/v2/forms/records/:id/void | author (unsent), DPA, QHSE manager, admin |
 | GET | /api/v2/forms/records/:id | record, its form layout, history, records raised from it |
 
