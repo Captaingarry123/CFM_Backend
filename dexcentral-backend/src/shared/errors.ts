@@ -21,6 +21,7 @@ export function fromPgError(err: unknown): HttpError | null {
     if (e.constraint === 'users_email_unique') return conflict('A user with this email already exists');
     if (e.constraint === 'vessels_imo_unique') return conflict('A vessel with this IMO number already exists');
     if (e.constraint === 'vessels_client_id_code_key') return conflict('This vessel code is already used');
+    if (e.constraint === 'supplier_once_per_country') return conflict('This supplier is already on the list');
     if (e.constraint === 'one_report_per_period') return conflict('This report has already been sent for this period');
     return conflict('This record already exists');
   }

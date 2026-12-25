@@ -29,6 +29,7 @@ import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.rout
 import { formsWaitingFor } from '../forms/review.js';
 import { applyLimitChange, completeLimitChange, ruleFor } from '../approval-rules/approval-rules.js';
 import { loadReportingLine } from '../management/reporting-line.js';
+import { applyScreening, assertUsable, linkScreening, statusText, supplierOf, withSupplier } from '../suppliers/suppliers.js';
 import { checkSplit, nextApprover } from '../management/split-check.js';
 import {
   actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
@@ -181,8 +182,12 @@ async function withDetail(tx: Tx, who: RequestIdentity, r: Record<string, any>) 
   const ctx: Ctx = { data: r.data, rule: await ruleFor(tx, def, r.data), ownerRole: r.owner_role };
   const refusal = await refusalFor(tx, who, r);
   const ownsStep = r.status === 'open' && (r.owner_user_id ? r.owner_user_id === who.userId : r.owner_role === who.roleKey);
+  const record = toRecord(r);
+  // As it is now, not as it was when the request was sent.
+  const supplier = def.code === 'MAR' ? await supplierOf(tx, r.data.supplierId) : null;
   return {
-    ...toRecord(r),
+    ...record,
+    data: supplier ? { ...record.data, supplier: supplier.name, supplierStatus: statusText(supplier) } : record.data,
     history: await history(tx, r.id),
     myActions: refusal ? [] : actionsAt(def, r.step, ctx),
     whyNotMine: ownsStep ? refusal : null,
@@ -228,6 +233,58 @@ export async function assertWorkflowAuditVisible(tx: Tx, who: RequestIdentity, i
   await loadVisible(tx, who, id);
 }
 
+/** Starts a record: checks the raiser and the data, finds the first owner, and writes the history. Also for modules that start a workflow themselves. */
+export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown) {
+  const body = parse(createSchema, input);
+  const def = defOf(body.workflow);
+  if (def.raisers && !def.raisers.includes(who.roleKey)) throw forbidden(`Your role cannot raise a ${def.name}`);
+  const prepared = def.prepare?.(parse(def.data, body.data) as Record<string, any>, { id: who.userId, role: who.roleKey, scope: who.scope });
+  if (prepared && 'error' in prepared) throw badRequest(prepared.error);
+  let data = prepared?.data ?? (parse(def.data, body.data) as Record<string, any>);
+  if (def.vessel === 'required' && !body.vesselId) throw badRequest('Choose the vessel');
+  const raiser = (await person(tx, who.userId))!;
+  if (def.code === 'RTA') await assertShoreRole(tx, data.ownerRole);
+  if (def.code === 'APL') data = await completeLimitChange(tx, data);
+  if (def.code === 'SCR') data = await linkScreening(tx, data);
+  if (data.ownerRole && def.code === 'RRC') await assertShoreRole(tx, data.ownerRole);
+  await assertRegisterCodes(tx, data);
+  if (SENIOR_TO_RAISER[def.code]) await assertSenior(tx, data[SENIOR_TO_RAISER[def.code]!], raiser);
+  if (ASSIGNEE_FIELD[def.code]) {
+    const a = await person(tx, data[ASSIGNEE_FIELD[def.code]!]);
+    if (!a || a.id === raiser.id) throw badRequest('Assign the task to another person with an active login');
+    if (raiser.department !== 'RSK' && !who.isClientAdmin && (a.department !== raiser.department || a.level < raiser.level)) {
+      throw badRequest('You can assign tasks only to people in your department at your level or below');
+    }
+  }
+  if (body.vesselId) {
+    const v = await tx.query('select 1 from vessels where id = $1', [body.vesselId]);
+    if (!v.rowCount) throw badRequest('Vessel not found');
+    const mine = def.vessel ? await visibleVesselIds(tx, who) : null;
+    if (mine && !mine.includes(body.vesselId)) throw badRequest('Choose a vessel you are responsible for');
+  }
+  const rule = await ruleFor(tx, def, data);
+  if (def.code === 'MAR') data = await checkSplit(tx, { data: await withSupplier(tx, data), rule }, raiser, body.vesselId ?? null);
+  const ctx: Ctx = { data, rule };
+  const step = def.first(ctx);
+  const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, ctx, body.vesselId ?? null);
+  const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);
+  const excluded = [...(def.ownRequest ? [who.userId] : []), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
+  const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: def.refDepartment ? who.departmentCode : 'RSK', type: def.code });
+  const { rows } = await tx.query(
+    `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, owner_user_id, due_at, excluded_deciders, data,
+                                   reader_roles, dedupe_key)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id`,
+    [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner.role, owner.userId, due, excluded, data,
+      def.readers?.when === 'raised' ? def.readers.roles(ctx) : [], prepared?.dedupeKey ?? null]);
+  const id = rows[0].id;
+  await tx.query(
+    `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers)
+     values ($1, $2, null, $3, 'raise', $4, $5, $6)`,
+    [who.clientId, id, step, who.userId, who.roleKey, data]);
+  await recordAudit(tx, who, { entityType: ENTITY, entityId: id, entityRef: ref, action: 'raise', after: { workflow: def.code, step, owner, data } });
+  return withDetail(tx, who, await loadVisible(tx, who, id));
+}
+
 export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/v2/workflows', async () => ({
     items: Object.values(WORKFLOWS).map((w) => ({
@@ -262,55 +319,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
 
   app.post('/api/v2/workflow-records', async (req, reply) => {
     const who = req.identity();
-    const body = parse(createSchema, req.body);
-    const def = defOf(body.workflow);
-    if (def.raisers && !def.raisers.includes(who.roleKey)) throw forbidden(`Your role cannot raise a ${def.name}`);
-    const prepared = def.prepare?.(parse(def.data, body.data) as Record<string, any>, { id: who.userId, role: who.roleKey, scope: who.scope });
-    if (prepared && 'error' in prepared) throw badRequest(prepared.error);
-    let data = prepared?.data ?? (parse(def.data, body.data) as Record<string, any>);
-    if (def.vessel === 'required' && !body.vesselId) throw badRequest('Choose the vessel');
-    const record = await withContext(db, who, async (tx) => {
-      const raiser = (await person(tx, who.userId))!;
-      if (def.code === 'RTA') await assertShoreRole(tx, data.ownerRole);
-      if (def.code === 'APL') data = await completeLimitChange(tx, data);
-      if (data.ownerRole && def.code === 'RRC') await assertShoreRole(tx, data.ownerRole);
-      await assertRegisterCodes(tx, data);
-      if (SENIOR_TO_RAISER[def.code]) await assertSenior(tx, data[SENIOR_TO_RAISER[def.code]!], raiser);
-      if (ASSIGNEE_FIELD[def.code]) {
-        const a = await person(tx, data[ASSIGNEE_FIELD[def.code]!]);
-        if (!a || a.id === raiser.id) throw badRequest('Assign the task to another person with an active login');
-        if (raiser.department !== 'RSK' && !who.isClientAdmin && (a.department !== raiser.department || a.level < raiser.level)) {
-          throw badRequest('You can assign tasks only to people in your department at your level or below');
-        }
-      }
-      if (body.vesselId) {
-        const v = await tx.query('select 1 from vessels where id = $1', [body.vesselId]);
-        if (!v.rowCount) throw badRequest('Vessel not found');
-        const mine = def.vessel ? await visibleVesselIds(tx, who) : null;
-        if (mine && !mine.includes(body.vesselId)) throw badRequest('Choose a vessel you are responsible for');
-      }
-      const rule = await ruleFor(tx, def, data);
-      if (def.code === 'MAR') data = await checkSplit(tx, { data, rule }, raiser, body.vesselId ?? null);
-      const ctx: Ctx = { data, rule };
-      const step = def.first(ctx);
-      const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, ctx, body.vesselId ?? null);
-      const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);
-      const excluded = [...(def.ownRequest ? [who.userId] : []), ...(def.excludeFromData ?? []).map((k) => data[k]).filter(Boolean)];
-      const ref = await nextReference(tx, who.clientId, { kind: 'shore', department: def.refDepartment ? who.departmentCode : 'RSK', type: def.code });
-      const { rows } = await tx.query(
-        `insert into workflow_records (client_id, ref, workflow, step, title, vessel_id, raised_by, owner_role, owner_user_id, due_at, excluded_deciders, data,
-                                       reader_roles, dedupe_key)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id`,
-        [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner.role, owner.userId, due, excluded, data,
-          def.readers?.when === 'raised' ? def.readers.roles(ctx) : [], prepared?.dedupeKey ?? null]);
-      const id = rows[0].id;
-      await tx.query(
-        `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers)
-         values ($1, $2, null, $3, 'raise', $4, $5, $6)`,
-        [who.clientId, id, step, who.userId, who.roleKey, data]);
-      await recordAudit(tx, who, { entityType: ENTITY, entityId: id, entityRef: ref, action: 'raise', after: { workflow: def.code, step, owner, data } });
-      return withDetail(tx, who, await loadVisible(tx, who, id));
-    });
+    const record = await withContext(db, who, (tx) => raiseRecord(tx, who, req.body));
     reply.code(201);
     return record;
   });
@@ -363,6 +372,8 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
       if (def.code === 'KCH' && verdict.ended === 'done' && verdict.outcome === 'approved') {
         await applyApprovedLimitChange(tx, who, data, r.ref);
       }
+      if (def.code === 'SCR') await applyScreening(tx, who, r.ref, body.action, data);
+      if (def.code === 'MAR' && body.action === 'approve') await assertUsable(tx, data.supplierId);
       if (def.code === 'APL' && verdict.ended === 'done') await applyLimitChange(tx, who, id, r.ref, data);
       await tx.query(
         `update workflow_records set step = $2, status = $3, outcome = coalesce($4, outcome), owner_role = $5, owner_user_id = $6,

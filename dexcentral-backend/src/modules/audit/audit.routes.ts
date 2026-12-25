@@ -40,6 +40,8 @@ export function registerAuditRoutes(app: FastifyInstance, db: Db): void {
         await assertWorkflowAuditVisible(tx, who, q.entityId);
       } else if (q.entityType === 'risk' || q.entityType === 'indicator' || q.entityType === 'risk_register') {
         if (!who.isClientAdmin && !who.readsAllDepartments && who.roleKey !== 'md-director') throw forbidden();
+      } else if (q.entityType === 'supplier') {
+        if (who.departmentCode !== 'PUR' && !who.isClientAdmin && !who.readsAllDepartments && who.roleKey !== 'md-director') throw forbidden();
       } else if (q.entityType === 'approval_rule') {
         if (!who.isClientAdmin && !who.readsAllDepartments) throw forbidden();
       } else if (q.entityType === 'form_record' || q.entityType === 'form_template') {

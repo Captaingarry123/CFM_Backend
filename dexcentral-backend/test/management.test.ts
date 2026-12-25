@@ -5,7 +5,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { finishedPeriods, periodOf, periodRange, reportDueAt } from '../src/modules/management/periods.js';
 import { isSimilar } from '../src/modules/management/split-check.js';
-import { supplierKey } from '../src/modules/management/suppliers.js';
 import { ago, as, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
 
 describe('reporting periods', () => {
@@ -29,26 +28,17 @@ describe('reporting periods', () => {
 });
 
 describe('similar purchases', () => {
-  it('compares supplier names without spelling details and legal form', () => {
-    for (const same of ['Wärtsilä B.V.', 'WARTSILA BV', ' wartsila  b.v ', 'Wartsila']) expect(supplierKey(same)).toBe('wartsila');
-    expect(supplierKey('Alfa Shipping Co., Ltd.')).toBe('alfa shipping');
-    expect(supplierKey('Hansen A/S')).toBe('hansen');
-    expect(supplierKey('Sea Spares Asia')).not.toBe(supplierKey('Sea Spares Europe'));
-    expect(supplierKey('Limited')).toBe('limited');
-    expect(supplierKey('Ναυτιλία ΑΕ')).toBe(supplierKey('ναυτιλια αε'));
-    for (const none of [null, undefined, '', ' - ']) expect(supplierKey(none)).toBeNull();
-  });
   it('the same supplier counts more, a different one less', () => {
-    const one = { vesselId: 'v1', raisedById: 'a', kind: 'repair', supplier: 'Alfa Ltd' };
+    const one = { vesselId: 'v1', raisedById: 'a', kind: 'repair', supplierId: 'alfa' };
     const similar = (over: object, mine = one) => isSimilar(mine, { ...one, ...over });
-    expect(similar({ raisedById: 'b', kind: 'other', supplier: 'ALFA' })).toBe(true);   // same supplier and vessel
+    expect(similar({ raisedById: 'b', kind: 'other', supplierId: 'alfa' })).toBe(true);   // same supplier and vessel
     expect(similar({ vesselId: 'v2' })).toBe(true);                                     // same person, spread over vessels
     expect(similar({ vesselId: 'v2', raisedById: 'b' })).toBe(false);
-    expect(similar({ supplier: 'Beta' })).toBe(true);                                   // labour and material bought apart
-    expect(similar({ supplier: 'Beta', kind: 'other' })).toBe(false);
-    expect(similar({ supplier: 'Beta', raisedById: 'b' })).toBe(false);
-    expect(similar({ supplier: null, raisedById: 'b' })).toBe(true);                    // not known yet: the wider rule
-    expect(similar({ supplier: null, vesselId: 'v2' })).toBe(false);
+    expect(similar({ supplierId: 'beta' })).toBe(true);                                   // labour and material bought apart
+    expect(similar({ supplierId: 'beta', kind: 'other' })).toBe(false);
+    expect(similar({ supplierId: 'beta', raisedById: 'b' })).toBe(false);
+    expect(similar({ supplierId: null, raisedById: 'b' })).toBe(true);                    // not known yet: the wider rule
+    expect(similar({ supplierId: null, vesselId: 'v2' })).toBe(false);
   });
 });
 
@@ -173,7 +163,7 @@ describe('management workflows', () => {
 
   describe('spending requests', () => {
     const request = (amount: number, extra = {}) =>
-      ({ kind: 'repair', supplier: null, amount, currency: 'USD', inBudget: false, reason: 'Main engine turbocharger', ifNotApproved: 'Reduced speed', ...extra });
+      ({ kind: 'repair', supplierId: null, amount, currency: 'USD', inBudget: false, reason: 'Main engine turbocharger', ifNotApproved: 'Reduced speed', ...extra });
 
     it('go to the final approver when the company has set no limit', async () => {
       const rec = (await raise('Tara', 'MAR', request(500), vessels[0])).json();
@@ -267,20 +257,18 @@ describe('management workflows', () => {
       expect(await open('Finn', rec.id)).toBe(200);
     });
 
-    it('sees one supplier across vessels, and offers the names already used', async () => {
-      const { supplier: _left, ...without } = request(100) as any;
+    it('sees one supplier across vessels', async () => {
+      const { supplierId: _left, ...without } = request(100) as any;
       expect((await raise('Otto', 'MAR', without)).statusCode).toBe(400); // the sender has to say it is not chosen yet
-      const contract = (amount: number, supplier: string) => request(amount, { kind: 'service-contract', supplier });
-      expect((await raise('Otto', 'MAR', contract(7000, 'Nordic Service A/S'), vessels[0])).statusCode).toBe(201);
-      expect((await raise('Otto', 'MAR', contract(7000, 'Other Service'), vessels[1])).statusCode).toBe(201);
-      const asked = await raise('Otto', 'MAR', contract(7000, 'NORDIC SERVICE'), vessels[1]);
+      const add = async (name: string) => (await call('Otto', 'POST', '/api/v2/suppliers', { name, country: 'DK' })).json().id;
+      const [nordic, other] = [await add('Nordic Service A/S'), await add('Pump Repairs')];
+      const contract = (amount: number, supplierId: string) => request(amount, { kind: 'service-contract', supplierId });
+      expect((await raise('Otto', 'MAR', contract(7000, nordic), vessels[0])).statusCode).toBe(201);
+      expect((await raise('Otto', 'MAR', contract(7000, other), vessels[1])).statusCode).toBe(201);
+      const asked = await raise('Otto', 'MAR', contract(7000, nordic), vessels[1]);
       expect(asked.statusCode, asked.body).toBe(409);
-      expect(asked.json().details).toMatchObject({ total: 21000, similar: [{ supplier: 'Nordic Service A/S', vesselName: 'MV One' }, { supplier: 'Other Service' }] });
+      expect(asked.json().details).toMatchObject({ total: 21000, similar: [{ supplier: 'Nordic Service A/S', vesselName: 'MV One' }, { supplier: 'Pump Repairs' }] });
       expect(asked.json().details.similar[0]).not.toHaveProperty('raisedById');
-
-      const names = async (who: string, search: string) => call(who, 'GET', `/api/v2/spending-suppliers?search=${encodeURIComponent(search)}`);
-      expect((await names('Tara', 'nordic')).json().items).toEqual(['Nordic Service A/S']);
-      expect((await names('Olga', 'nordic')).statusCode).toBe(403);
     });
 
     it('does not count rejected requests, or another person\'s without a vessel', async () => {
