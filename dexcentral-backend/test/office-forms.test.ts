@@ -91,7 +91,7 @@ describe('drill and inspection records', () => {
   it('refuses an outcome that contradicts the number of deficiencies', async () => {
     const wrong = [{ outcome: 'No deficiencies' }, { deficiencies: 0 }, { outcome: 'Detained', deficiencies: 0 }, { deficiencies: 1.5 }];
     for (const extra of wrong) expect((await send('qhse-manager', 'inspection-record', inspection(extra), vessels[0])).status).toBe(400);
-    expect((await send('qhse-manager', 'inspection-record', inspection({ outcome: 'No deficiencies', deficiencies: 0 }), vessels[0])).status).toBe(200);
+    expect((await send('qhse-manager', 'inspection-record', inspection({ regime: 'Flag state', outcome: 'No deficiencies', deficiencies: 0 }), vessels[0])).status).toBe(200);
   });
 });
 

@@ -11,11 +11,14 @@ import { VOYAGE_REPORTS } from './voyage-forms.js';
 
 export const DRILL = 'drill-observed-office';
 export const INSPECTION = 'inspection-record';
+/** Who inspects: the same list on board and ashore, so that one visit is recognised as one. */
+export const REGIMES = ['Paris MoU', 'Tokyo MoU', 'Other port state MoU', 'US Coast Guard', 'AMSA (Australia)', 'SIRE 2.0', 'CDI', 'RightShip', 'Flag state', 'Other'];
 const NEEDS_VESSEL = ['incident-report', 'incident-report-office', DRILL, INSPECTION, 'technical-job-order', 'defect-report-office'];
 /** Their review passes over a shore position that nobody holds. */
 const PASSES_OVER_VACANT = [
   ...NEEDS_VESSEL, 'safety-circular', 'root-cause-analysis', 'noon-report', 'engine-noon-report', 'stores-requisition',
   'crew-appraisal', 'certificate-renewal', 'non-conformity-vessel', 'safety-meeting', ...VOYAGE_REPORTS, ...OPERATIONS_REVIEWED_ASHORE,
+  'ship-certificate', 'inspection-on-board',
 ];
 /** When it happened. Only for forms filled in online: a ship's clock may be wrong. */
 const HAPPENED_AT: Record<string, string> = { 'incident-report-office': 'occurredAt', [DRILL]: 'heldAt', [INSPECTION]: 'inspectedAt' };
