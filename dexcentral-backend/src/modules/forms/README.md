@@ -61,6 +61,10 @@ holds the ship's safety and compliance records.
 with the week before when it was sent. A week below the minimum needs a reason, and the
 history tells the Master which rule was not met.
 
+`muster-list` and the two `watch-schedule` forms are lists the ship posts (`posted-lists.ts`).
+Once the Master accepts one, everyone on board can read it. A schedule that leaves too little
+rest is refused, because it is a plan and not a record of what happened.
+
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
 

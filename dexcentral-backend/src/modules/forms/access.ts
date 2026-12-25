@@ -12,6 +12,7 @@
  *       kept from people who do not need it (ISPS Code A/10.4), so on board only its
  *       author, the Master and the rank it waits on see it;
  *       other ranks: their own records and records waiting on their rank;
+ *       everyone on board: a muster list or watch schedule once it was accepted;
  *       shore staff: records whose review chain includes their department,
  *       plus directors and the DPA (level 1-2), who oversee every department.
  *     So a crewing officer does not see engine-room permits, and an office
@@ -30,6 +31,7 @@ import type { Tx } from '../../db/pool.js';
 import { forbidden, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
+import { POSTED } from './posted-lists.js';
 
 export const SHIPBOARD_HEADS = ['master', 'chief-officer', 'chief-engineer', 'second-engineer'];
 /** About a named person, or about security: not for the other heads of department on board. */
@@ -77,7 +79,7 @@ export function visibleRecordsSql(viewer: Viewer, params: unknown[], { circulars
   if (who.scope === 'own_vessel') {
     vesselRule = who.roleKey === 'master' ? onMyVessels : SHIPBOARD_HEADS.includes(who.roleKey)
       ? `(${onMyVessels} and (r.waiting_role = ${p(who.roleKey)} or coalesce(t.starter_key, '') <> all(${p(CONFIDENTIAL)}::text[])))`
-      : `(${onMyVessels} and r.waiting_role = ${p(who.roleKey)})`;
+      : `(${onMyVessels} and (r.waiting_role = ${p(who.roleKey)} or (r.status = 'closed' and t.starter_key = any(${p(POSTED)}::text[]))))`;
   } else if (senior) {
     vesselRule = onMyVessels;
   } else {

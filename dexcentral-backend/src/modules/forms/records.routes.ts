@@ -31,6 +31,7 @@ import { checkValues, type FieldDef } from './fields.js';
 import { canSign, CIRCULAR, isShipCopy, loadReceipts, sendToShips, SIGNS_ON_BOARD, signOnBoard } from './circulars.js';
 import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, lockIncidents } from './incidents.js';
 import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.js';
+import { checkPostedList } from './posted-lists.js';
 import { checkRestHours } from './rest-hours.js';
 import { reviewRefusal } from './review.js';
 import { checkShipForm } from './ship-forms.js';
@@ -252,6 +253,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkValues(rec.fields, rec.values as Record<string, unknown>, true);
       checkOfficeForm(rec.template.starterKey, rec.values);
       checkShipForm(rec.template.starterKey, rec.values);
+      checkPostedList(rec.template.starterKey, rec.values);
       const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
