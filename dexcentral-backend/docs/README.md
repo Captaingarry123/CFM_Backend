@@ -76,6 +76,7 @@ and write an audit entry in that same transaction.
 | POST | /api/v2/admin/vessel-assignments/:id/end | department manager or client admin |
 | POST | /api/v2/admin/leave-cover | department manager or client admin |
 | GET | /api/v2/admin/users/:id/portfolio | client admin |
+| GET | /api/v2/spending-suppliers?search= | positions that may ask for spending; names already used |
 | GET | /api/v2/department-reports | signed in; the reports they send, receive or may read |
 | GET | /api/v2/admin/approval-rules | client admin, Managing Director, Risk & Compliance. A change is a workflow record (APL) that the Managing Director confirms |
 | GET | /api/v2/audit?entityType=&entityId= | depends on the record |

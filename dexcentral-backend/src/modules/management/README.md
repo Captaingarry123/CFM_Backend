@@ -23,6 +23,8 @@ history work as everywhere else.
   should have come for the last finished period, also when nothing was sent.
 - **Unknown is not zero.** A figure may be null and is shown as not known.
 - **One report for each period.** A unique index stops a second one.
+- **The supplier is a typed name** (`suppliers.ts`), because there is no supplier register
+  yet. `null` means not chosen yet. Replace it by an id when Purchasing has its register.
 - **A split purchase is questioned** (`split-check.ts`). When similar requests of the last
   30 days are each within a manager's limit but together above it, the answer is 409
   `possible_split` until the sender gives `separateReason`. The approver sees the other
