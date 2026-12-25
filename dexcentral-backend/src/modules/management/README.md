@@ -23,6 +23,11 @@ history work as everywhere else.
   should have come for the last finished period, also when nothing was sent.
 - **Unknown is not zero.** A figure may be null and is shown as not known.
 - **One report for each period.** A unique index stops a second one.
+- **A split purchase is questioned** (`split-check.ts`). When similar requests of the last
+  30 days are each within a manager's limit but together above it, the answer is 409
+  `possible_split` until the sender gives `separateReason`. The approver sees the other
+  requests and the reason, and the position that would decide on the total can read the
+  request once it is approved. No limit set: nothing to stay under, so no question.
 - **Limits belong to the company**, one for each approving position, in and outside the
   budget (`src/modules/approval-rules`). With no limit set, every request goes on to the
   company's approver, by default the Managing Director.

@@ -29,7 +29,7 @@ import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.rout
 import { formsWaitingFor } from '../forms/review.js';
 import { applyLimitChange, completeLimitChange, ruleFor } from '../approval-rules/approval-rules.js';
 import { loadReportingLine } from '../management/reporting-line.js';
-import { approver, limitCovers } from '../management/workflows.js';
+import { checkSplit, nextApprover } from '../management/split-check.js';
 import {
   actionsAt, ASSIGNEE_FIELD, decideStep, dueAt, SENIOR_TO_RAISER, WORKFLOWS,
   type Ctx, type Owner, type WorkflowDef,
@@ -72,11 +72,7 @@ async function resolveOwner(tx: Tx, def: WorkflowDef, owner: Owner, raiser: Pers
     return someone((await loadReportingLine(tx, vesselId)).managerOf(raiser.role, raiser.id));
   }
   if (typeof owner === 'object' && 'aboveLimit' in owner) {
-    const line = await loadReportingLine(tx, vesselId);
-    for (let up = line.managerOf(ctx.ownerRole!); up; up = line.managerOf(up.role)) {
-      if (limitCovers(ctx, up.role)) return up;
-    }
-    return someone(line.filled(approver(ctx), raiser.id));
+    return someone(nextApprover(await loadReportingLine(tx, vesselId), ctx, raiser.id));
   }
   if (typeof owner === 'object') {
     const p = await person(tx, ctx.data[owner.userFromData]);
@@ -293,7 +289,9 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
         const mine = def.vessel ? await visibleVesselIds(tx, who) : null;
         if (mine && !mine.includes(body.vesselId)) throw badRequest('Choose a vessel you are responsible for');
       }
-      const ctx: Ctx = { data, rule: await ruleFor(tx, def, data) };
+      const rule = await ruleFor(tx, def, data);
+      if (def.code === 'MAR') data = await checkSplit(tx, { data, rule }, raiser, body.vesselId ?? null);
+      const ctx: Ctx = { data, rule };
       const step = def.first(ctx);
       const owner = await resolveOwner(tx, def, def.steps[step]!.owner(ctx), raiser, ctx, body.vesselId ?? null);
       const due = dueAt(def.firstDue?.(ctx) ?? def.steps[step]!.due, data, null);

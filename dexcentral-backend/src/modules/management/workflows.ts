@@ -22,10 +22,11 @@ export const PERIODS_OPEN = 3;
 
 // --- Spending requests -------------------------------------------------------
 export const approver = (c: Ctx) => c.rule?.approverRole ?? MD;
+export const limitOf = (c: Ctx, role: string): number | null => c.rule?.roleLimits[role] ?? c.rule?.limitAmount ?? null;
 /** Whether this position may approve the amount alone, by the company's own limits. No limit set: no. */
 export function limitCovers(c: Ctx, role: string): boolean {
-  const limit = c.rule?.roleLimits[role] ?? c.rule?.limitAmount;
-  if (limit === null || limit === undefined || c.data.currency !== c.rule!.currency) return false;
+  const limit = limitOf(c, role);
+  if (limit === null || c.data.currency !== c.rule!.currency) return false;
   return Number(c.data.amount) <= limit;
 }
 export function needsFinalApproval(c: Ctx): boolean {
@@ -96,8 +97,10 @@ export const MANAGEMENT_WORKFLOWS: Record<string, WorkflowDef> = {
       reason: text(4000),
       ifNotApproved: text(2000),
       neededBy: day.optional(),
+      /** Asked for only when similar requests exist, see split-check.ts. */
+      separateReason: z.string().trim().min(5).max(2000).optional(),
     }).strict(),
-    readers: { when: 'done', roles: () => ['finance-director', FLEET] },
+    readers: { when: 'done', roles: (c) => [...new Set(['finance-director', FLEET, ...(c.data.split?.reader ? [c.data.split.reader] : [])])] },
     first: () => 'manager',
     steps: {
       manager: {

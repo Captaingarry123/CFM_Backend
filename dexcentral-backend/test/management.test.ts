@@ -215,6 +215,40 @@ describe('management workflows', () => {
       expect(history[1].after['Technical Director']).toBe('No limit set');
     });
 
+    it('questions a purchase split into small requests, and shows it to the approver and the one above', async () => {
+      const limits = (await change('admin', { roleLimits: { 'tech-superintendent': 1000, 'tech-director': 10000 }, approverRole: 'fleet-director' })).json();
+      await act('Mina', limits.id, 'approve');
+      const other = vessels[1]!; // nothing was asked for this vessel yet
+      const first = (await raise('Tom', 'MAR', request(6000), other)).json();
+      expect(first.data.split).toBeUndefined();
+      expect((await raise('Tom', 'MAR', request(9000, { currency: 'EUR' }), other)).statusCode).toBe(201); // never adds up currencies
+      expect((await raise('Tom', 'MAR', request(20000), other)).statusCode).toBe(201); // above the limit by itself
+      expect((await raise('Tom', 'MAR', request(4000, { separateReason: 'Not needed here' }), other)).json().data).not.toHaveProperty('separateReason'); // exactly the limit
+
+      const asked = await raise('Tom', 'MAR', request(5000, { kind: 'other' }), other);
+      expect(asked.statusCode, asked.body).toBe(409);
+      expect(asked.json()).toMatchObject({ error: 'possible_split', details: { total: 15000, currency: 'USD', days: 30 } });
+      expect(asked.json().details.similar.map((s: any) => s.amount)).toEqual([6000, 4000]);
+
+      const sent = await raise('Tom', 'MAR', request(5000, { separateReason: 'Crane repair, not the engine' }), other);
+      expect(sent.statusCode, sent.body).toBe(201);
+      const rec = sent.json();
+      const shown = (await call('Theo', 'GET', `/api/v2/workflow-records/${rec.id}`)).json().data.figures;
+      expect(shown[0].value).toContain(first.ref);
+      expect(shown[1].value).toBe('USD 15,000. One request of this amount would go to: Fleet Director');
+      expect(shown[2].value).toBe('Crane repair, not the engine');
+      expect((await act('Theo', rec.id, 'approve')).json().status).toBe('done'); // a warning, the limit itself is not changed
+      expect(await open('Finn', rec.id)).toBe(200);
+    });
+
+    it('does not count rejected requests, or another person\'s without a vessel', async () => {
+      const one = (await raise('Tom', 'MAR', request(800))).json();
+      expect((await raise('Tara', 'MAR', request(9500))).statusCode).toBe(201);
+      expect((await raise('Tom', 'MAR', request(9500))).statusCode).toBe(409);
+      await act('Theo', one.id, 'reject', { note: 'Not needed now' });
+      expect((await raise('Tom', 'MAR', request(9500))).statusCode).toBe(201);
+    });
+
     it('only for vessels the requester is responsible for', async () => {
       expect((await raise('Tara', 'MAR', request(500), vessels[1])).statusCode).toBe(400);
     });
