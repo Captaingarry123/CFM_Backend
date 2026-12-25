@@ -32,6 +32,7 @@ import { canSign, CIRCULAR, isShipCopy, loadReceipts, sendToShips, SIGNS_ON_BOAR
 import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, lockIncidents } from './incidents.js';
 import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.js';
 import { reviewRefusal } from './review.js';
+import { checkShipForm } from './ship-forms.js';
 
 const STATUSES = ['draft', 'submitted', 'under_review', 'returned', 'closed', 'void'] as const;
 const values = z.record(z.string(), z.unknown()).default({});
@@ -249,6 +250,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       if (!['draft', 'returned'].includes(rec.status)) throw conflict('This form has already been submitted');
       checkValues(rec.fields, rec.values as Record<string, unknown>, true);
       checkOfficeForm(rec.template.starterKey, rec.values);
+      checkShipForm(rec.template.starterKey, rec.values);
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
         : null;
