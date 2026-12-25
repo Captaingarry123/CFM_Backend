@@ -62,11 +62,16 @@ export function restBreaches(periods: Period[], from: number, to: number): strin
   const edges = periods.flat();
   const windows = (length: number) => [from, to - length, ...edges, ...edges.map((e) => e - length)].filter((t) => t >= from && t + length <= to);
   const total = (rests: number[]) => rests.reduce((sum, r) => sum + r, 0);
-  const days = windows(DAY).map((t) => restIn(periods, t, t + DAY).sort((a, b) => b - a));
+  const days = windows(DAY).map((t) => restIn(periods, t, t + DAY));
+  // How rest is divided is read 24 hours forward from going on duty and 24 hours back from going
+  // off duty, as the Norwegian Maritime Authority explains the rule. A window from the middle of
+  // a night's rest would cut that rest in two and report ten unbroken hours as too short.
+  const onDuty = periods.flatMap(([start, end]) => [start, end - DAY]).filter((t) => t >= from && t + DAY <= to)
+    .map((t) => restIn(periods, t, t + DAY).sort((a, b) => b - a));
   const found: string[] = [];
   if (days.some((r) => total(r) < MIN_REST_DAY)) found.push(`less than ${MIN_REST_DAY} hours of rest in 24 hours`);
-  else if (days.some((r) => total(r.slice(0, 2)) < MIN_REST_DAY)) found.push(`the ${MIN_REST_DAY} hours of rest were split into more than two periods`);
-  if (days.some((r) => (r[0] ?? 0) < MIN_LONGEST)) found.push(`no rest period of ${MIN_LONGEST} hours in 24 hours`);
+  else if (onDuty.some((r) => total(r.slice(0, 2)) < MIN_REST_DAY)) found.push(`the ${MIN_REST_DAY} hours of rest were split into more than two periods`);
+  if (onDuty.some((r) => (r[0] ?? 0) < MIN_LONGEST)) found.push(`no rest period of ${MIN_LONGEST} hours in 24 hours`);
   if (windows(WEEK).some((t) => total(restIn(periods, t, t + WEEK)) < MIN_REST_WEEK)) found.push(`less than ${MIN_REST_WEEK} hours of rest in 7 days`);
   return found;
 }

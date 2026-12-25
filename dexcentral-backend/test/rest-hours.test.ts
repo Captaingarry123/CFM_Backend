@@ -15,6 +15,9 @@ describe('hours of rest', () => {
   it('accepts exactly 10 hours, split 6 and 4', () => {
     expect(check(every(['06:00', '13:00'], ['17:00', '00:00'])).filter((x) => !x.includes('7 days'))).toEqual([]);
   });
+  it('accepts a long working day with ten unbroken hours of rest at night', () => {
+    expect(check(every(['05:30', '13:00'], ['16:00', '19:30']))).toEqual([]);
+  });
   it('finds a short rest across midnight that looks fine on each date', () => {
     expect(check([row(0, '12:00', '00:00'), row(1, '03:00', '12:00')]).join()).toMatch(/less than 10 hours of rest in 24 hours/);
   });

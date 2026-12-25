@@ -213,3 +213,37 @@ describe('technical office forms', () => {
     expect((await api('port-engineer', 'POST', '/api/v2/forms/records', { templateId: tpl['technical-job-order'].id, values: jobOrder })).status).toBe(400);
   });
 });
+
+describe('lists the ship posts', () => {
+  const person = { name: 'A. Rao', rank: 'Cook', station: 'Boat deck, port', craft: 'Lifeboat 1', abandon: 'Food and water', fire: 'Boundary cooling' };
+  const muster = (people: unknown[] = [person], first = 'yes') => ({
+    validFrom: '2026-12-20', alarm: 'Seven short blasts and one long', people, maintenance: 'Third Officer',
+    covered: Object.fromEntries((tpl['muster-list'].version.fields.find((x: any) => x.key === 'covered').options as string[]).map((o, i) => [o, i ? 'yes' : first])),
+  });
+  const schedule = (row: object) => ({ validFrom: '2026-12-20', people: [{ name: 'B. Lee', rank: 'Second Officer', ...row }] });
+
+  it('everyone on board reads a muster list, but only once the Master accepted it', async () => {
+    const res = await send('chief-officer', 'muster-list', muster());
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await open('cook-steward', res.body.id)).status).toBe(404);
+    expect((await act('master', res.body.id, 'accept')).body.status).toBe('closed');
+    expect((await open('cook-steward', res.body.id)).status).toBe(200);
+    expect((await open('crewing-officer', res.body.id)).status).toBe(404);
+  });
+
+  it('a muster list needs a place and duties for everyone, and no duty left open', async () => {
+    expect((await send('chief-officer', 'muster-list', muster([{ ...person, craft: '' }]))).status).toBe(400);
+    expect((await send('chief-officer', 'muster-list', muster([person], 'no'))).body.message).toMatch(/watertight doors/);
+    expect((await send('welder', 'muster-list', muster())).status).toBe(403);
+  });
+
+  it('a watch may pass midnight, and a schedule without enough rest is refused', async () => {
+    const good = await send('chief-engineer', 'watch-schedule-engine', schedule({ watch1From: '20:00', watch1To: '04:00', portFrom: '08:00', portTo: '17:00' }));
+    expect(good.status, JSON.stringify(good.body)).toBe(200);
+    const short = await send('chief-officer', 'watch-schedule-deck', schedule({ watch1From: '06:00', watch1To: '12:00', watch2From: '14:00', watch2To: '23:00' }));
+    expect(short.status).toBe(400);
+    expect(short.body.message).toMatch(/B. Lee, at sea: less than 10 hours of rest/);
+    expect((await send('chief-officer', 'watch-schedule-deck', schedule({ watch1From: '06:00' }))).status).toBe(400);
+    expect((await send('chief-officer', 'watch-schedule-deck', schedule({}))).status).toBe(400);
+  });
+});
