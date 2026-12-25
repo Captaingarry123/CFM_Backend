@@ -34,6 +34,8 @@ import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.j
 import { checkPostedList } from './posted-lists.js';
 import { checkRestHours } from './rest-hours.js';
 import { checkBridgeForm } from './bridge-forms.js';
+import { checkEquipment } from './equipment-checks.js';
+import { checkMachineryForm } from './machinery-forms.js';
 import { checkInspectionForm, checkInspectionNotRepeated, isInspection } from './inspection-forms.js';
 import { reviewRefusal } from './review.js';
 import { isOrder, loadSignatures, signsOrders } from './orders.js';
@@ -279,6 +281,8 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkShipCertificate(rec.template.starterKey, rec.values);
       checkStockCount(rec.template.starterKey, rec.values);
       checkBridgeForm(rec.template.starterKey, rec.values);
+      checkEquipment(rec.template.starterKey, rec.values);
+      checkMachineryForm(rec.template.starterKey, rec.values);
       checkInspectionForm(rec.template.starterKey, rec.values);
       if (inspection) await checkInspectionNotRepeated(tx, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values });
       const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });

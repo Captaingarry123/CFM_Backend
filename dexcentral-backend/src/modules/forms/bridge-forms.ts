@@ -1,10 +1,5 @@
 /**
- * Equipment of the bridge, radio station and sick bay, compass errors, charts and publications,
- * and the weather.
- *
- * WHY the equipment list is one form for each group: every check starts from the last one, so the
- * whole list is looked at and the newest check says what works now. A defect that needs a repair is
- * still sent as a defect report; this list does not order spare parts.
+ * Compass errors, charts and publications, and the weather. Bridge equipment is in equipment-checks.ts.
  *
  * Forecasts are not here: DexCentral has no source for them, and a made-up forecast is a danger.
  *
@@ -23,38 +18,14 @@ export const BRIDGE_REVIEWED_ASHORE = [HEAVY_WEATHER];
 
 const base = { side: 'vessel', departmentCode: 'VSL', category: 'Bridge' } as const;
 const DECK = ['chief-officer', 'second-officer', 'third-officer'];
-const IN_ORDER = 'In order';
 const CURRENT = 'Up to date';
 
-const EQUIPMENT = [
-  { key: 'equipment-navigation', code: 'EQN', title: 'Equipment check, navigation', legalReference: 'SOLAS V/16 and V/19', help: 'ECDIS, radars, positioning receivers, compasses, echo sounder, speed log, AIS, VDR', filledBy: [...DECK, 'eto'] },
-  { key: 'equipment-bridge', code: 'EQB', title: 'Equipment check, bridge and signals', legalReference: 'SOLAS V/16, V/19 and V/26; COLREG', help: 'Steering, autopilot, bridge alarm, lights, whistle, searchlight, flags, distress signals', filledBy: DECK },
-  { key: 'equipment-radio', code: 'EQR', title: 'Equipment check, radio', legalReference: 'SOLAS IV/15 and IV/17', help: 'VHF, MF/HF, satellite, NAVTEX, EPIRB, SART, portable radios, batteries. The radio log on board stays the official record.', filledBy: [...DECK, 'eto'] },
-  { key: 'equipment-medical', code: 'EQM', title: 'Equipment check, medical', legalReference: 'MLC 2006, Standard A4.1', help: 'Defibrillator, oxygen, stretchers, resuscitator, instruments', filledBy: [...DECK, 'ships-medic'] },
-];
 /** Whoever fills these in reads the ones before, also those of the person they relieved. */
-export const BRIDGE_SHARED = [...EQUIPMENT.map((e) => e.key), COMPASS, CHARTS, PUBLICATIONS, HEAVY_WEATHER];
+export const BRIDGE_SHARED = [COMPASS, CHARTS, PUBLICATIONS, HEAVY_WEATHER];
 
 const POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW', 'Calm or variable'];
 
 export const BRIDGE_FORMS: StarterForm[] = [
-  ...EQUIPMENT.map(({ help, ...e }): StarterForm => ({
-    ...base, ...e, basis: 'sms',
-    fields: [
-      // The same key as on the lists the ship posts, because the newest check is the one that counts.
-      req('validFrom', 'Checked on', 'date'),
-      req('items', 'Equipment', 'table', {
-        help,
-        columns: [
-          { key: 'equipment', label: 'Equipment', type: 'text' }, { key: 'place', label: 'Place', type: 'text' },
-          { key: 'state', label: 'State', type: 'select', options: [IN_ORDER, 'Works with a defect', 'Out of order'] },
-          { key: 'validUntil', label: 'Battery, service or expiry date', type: 'date' }, { key: 'finding', label: 'Finding and action', type: 'text' },
-        ],
-      }),
-      f('remarks', 'Remarks', 'textarea'),
-    ],
-    reviewChain: ['master'],
-  })),
   {
     ...base, key: COMPASS, code: 'CER', title: 'Compass error', basis: 'sms', legalReference: 'STCW Code A-VIII/2',
     fields: [
@@ -169,13 +140,6 @@ function checkAngle(typed: unknown, expected: number, name: string) {
 }
 
 export function checkBridgeForm(starterKey: string | null, v: Record<string, any>): void {
-  if (EQUIPMENT.some((e) => e.key === starterKey)) {
-    rows(v.items).forEach((r, i) => {
-      if (!r.equipment || !r.state) throw badRequest(`Line ${i + 1}: give the equipment and its state`);
-      if (r.state !== IN_ORDER && !r.finding) throw badRequest(`${r.equipment}: write the finding and what is done`);
-    });
-    return;
-  }
   switch (starterKey) {
     case COMPASS:
       for (const k of ['heading', 'trueBearing', 'gyroBearing', 'compassBearing']) if (v[k] < 0 || v[k] > 360) throw badRequest('Bearings are from 0 to 360 degrees');
