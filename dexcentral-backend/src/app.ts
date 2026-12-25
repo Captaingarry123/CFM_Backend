@@ -15,6 +15,7 @@ import { fromPgError, HttpError, unauthorized } from './shared/errors.js';
 import type { RequestIdentity } from './shared/identity.js';
 import { AuthService, type AuthSettings } from './modules/auth/auth.service.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerSignOffPinRoutes } from './modules/auth/sign-off-pin.js';
 import { registerMeRoutes } from './modules/me/me.routes.js';
 import { registerAdminUserRoutes } from './modules/admin/users.js';
 import { registerAdminVesselRoutes } from './modules/admin/vessels.js';
@@ -33,6 +34,7 @@ import { registerFormTemplateRoutes } from './modules/forms/templates.routes.js'
 import { registerFormRecordRoutes } from './modules/forms/records.routes.js';
 import { registerShipCertificateRoutes } from './modules/forms/ship-certificates.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
+import { registerOnboardRoutes } from './modules/onboard/onboard.routes.js';
 import type { FileStore } from './modules/files/store.js';
 
 declare module 'fastify' {
@@ -71,7 +73,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     logger: {
       level: opts.logLevel ?? 'info',
       // Never log credentials or tokens.
-      redact: ['req.headers.authorization', 'req.body.password', 'req.body.temporaryPassword'],
+      redact: ['req.headers.authorization', 'req.body.password', 'req.body.temporaryPassword', 'req.body.currentPassword', 'req.body.pin', 'req.body.values.pin'],
     },
     // The browser sends X-Request-Id so one id follows an action through frontend,
     // backend and AWS logs. If missing or malformed, the server makes one.
@@ -142,6 +144,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
   registerAuthRoutes(app, auth, opts.loginLimitPerIp);
   registerMeRoutes(app, opts.db);
+  registerSignOffPinRoutes(app, opts.db);
   registerAdminUserRoutes(app, opts.db);
   registerAdminVesselRoutes(app, opts.db);
   registerAssignmentRoutes(app, opts.db);
@@ -158,6 +161,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerFormTemplateRoutes(app, opts.db);
   registerFormRecordRoutes(app, opts.db);
   registerShipCertificateRoutes(app, opts.db);
+  registerOnboardRoutes(app, opts.db);
   registerFileRoutes(app, opts.db, opts.files);
 
   return app;

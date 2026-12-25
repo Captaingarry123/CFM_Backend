@@ -21,7 +21,7 @@ export interface AuditEntry {
 }
 
 /** Fields never written to the audit trail, at any depth. */
-const REDACTED_KEYS = new Set(['password', 'password_hash', 'passwordHash', 'token']);
+const REDACTED_KEYS = new Set(['password', 'password_hash', 'passwordHash', 'currentPassword', 'pin', 'token']);
 
 function redact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redact);
