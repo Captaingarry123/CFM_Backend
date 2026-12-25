@@ -10,7 +10,7 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { uuid } from '../../shared/validation.js';
 
 export const MAX_FILES = 20;
-export type FileOwner = 'workflow_record' | 'form_record';
+export type FileOwner = 'workflow_record' | 'form_record' | 'maintenance_job';
 
 /** As a request names its files. */
 export const fileRefs = z.array(z.object({ fileId: uuid }).strict()).max(MAX_FILES);
