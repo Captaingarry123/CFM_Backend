@@ -29,6 +29,15 @@ export function checkShipForm(starterKey: string | null, values: Record<string, 
   }
   if (key === 'crew-appraisal' && values.periodTo < values.periodFrom) throw badRequest('The appraisal period must end after it starts');
   if (key === 'certificate-renewal' && values.expiresOn <= values.issuedOn) throw badRequest('The certificate must expire after it was issued');
+  if (key === 'galley-hygiene' && Object.values(values.checks ?? {}).includes('no') && !values.action) {
+    throw badRequest('Write what was not in order and what was done');
+  }
+  if (key === 'safety-equipment-inspection' && !values.action && values.items?.some?.((row: any) => row.condition && row.condition !== 'In order')) {
+    throw badRequest('Write what was not in order and what was done');
+  }
+  if (key === 'garbage-record-entry' && values.garbage?.some?.((row: any) => !row.category || !(row.quantityM3 > 0))) {
+    throw badRequest('Give every line of garbage a category and a quantity above zero');
+  }
   if (key === 'risk-assessment-ship' && Array.isArray(values.hazards)) {
     const outside = (n: unknown) => !Number.isInteger(n) || (n as number) < 1 || (n as number) > 5;
     if (values.hazards.some((h) => outside(h.likelihood) || outside(h.severity))) {
