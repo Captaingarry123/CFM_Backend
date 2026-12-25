@@ -31,6 +31,7 @@ import { registerCrewServiceRoutes } from './modules/crew/service.routes.js';
 import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
 import { registerFormTemplateRoutes } from './modules/forms/templates.routes.js';
 import { registerFormRecordRoutes } from './modules/forms/records.routes.js';
+import { registerShipCertificateRoutes } from './modules/forms/ship-certificates.js';
 import { registerFileRoutes } from './modules/files/files.routes.js';
 import type { FileStore } from './modules/files/store.js';
 
@@ -156,6 +157,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerCrewServiceRoutes(app, opts.db);
   registerFormTemplateRoutes(app, opts.db);
   registerFormRecordRoutes(app, opts.db);
+  registerShipCertificateRoutes(app, opts.db);
   registerFileRoutes(app, opts.db, opts.files);
 
   return app;

@@ -16,16 +16,20 @@
  * The daily and engine-room forms of the ship are in starter-ship-forms.ts, its safety
  * and compliance records in starter-safety-forms.ts, the lists it posts in posted-lists.ts, its voyage and
  * cargo forms in voyage-forms.ts, the Master's orders in orders.ts, stability, mooring and bunkers in
- * ship-operations-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * ship-operations-forms.ts, its certificates in ship-certificates.ts, its stores in stock-counts.ts, inspections
+ * on board in inspection-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
  * follows once Ganesh confirms it.
  */
-import { CLEAN, DETAINED, DRILL, INSPECTION } from './office-forms.js';
+import { CLEAN, DETAINED, DRILL, INSPECTION, REGIMES } from './office-forms.js';
 import { ALL_RANKS, f, GARBAGE_CATEGORIES, OFFICERS, req, type StarterForm } from './starter-helpers.js';
+import { INSPECTION_FORMS } from './inspection-forms.js';
 import { ORDER_FORMS } from './orders.js';
 import { OPERATIONS_FORMS } from './ship-operations-forms.js';
 import { POSTED_FORMS } from './posted-lists.js';
 import { SAFETY_FORMS } from './starter-safety-forms.js';
+import { CERTIFICATE_FORMS } from './ship-certificates.js';
 import { SHIP_FORMS } from './starter-ship-forms.js';
+import { STOCK_FORMS } from './stock-counts.js';
 import { TECHNICAL_FORMS } from './starter-technical-forms.js';
 import { VOYAGE_FORMS } from './voyage-forms.js';
 
@@ -202,7 +206,7 @@ export const STARTER_LIBRARY: StarterForm[] = [
     fields: [
       req('regime', 'Inspection by', 'select', {
         section: '1. Inspection',
-        options: ['Paris MoU', 'Tokyo MoU', 'Other port state MoU', 'US Coast Guard', 'AMSA (Australia)', 'SIRE 2.0', 'RightShip', 'Flag state', 'Other'],
+        options: REGIMES,
       }),
       req('inspectedAt', 'Date and time (UTC)', 'datetime', { section: '1. Inspection' }),
       req('port', 'Port', 'text', { section: '1. Inspection' }),
@@ -361,5 +365,8 @@ export const STARTER_LIBRARY: StarterForm[] = [
   ...VOYAGE_FORMS,
   ...ORDER_FORMS,
   ...OPERATIONS_FORMS,
+  ...CERTIFICATE_FORMS,
+  ...STOCK_FORMS,
+  ...INSPECTION_FORMS,
   ...TECHNICAL_FORMS,
 ];

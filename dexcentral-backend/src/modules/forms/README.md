@@ -76,6 +76,15 @@ signs them as read; the signature is an `acknowledged` line in the history. Only
 `ship-operations-forms.ts` holds stability, ballast water, dangerous goods, mooring, anchoring, bunkers, tank
 soundings and condition readings. `ballast-water-entry` is a copy, like the oil record entry.
 
+`ship-certificate` (`ship-certificates.ts`) is one record for each new, endorsed or extended certificate, with its scan.
+`GET /ship-certificates` gives the newest record of each, which is the list of what the ship holds.
+
+`stock-*` (`stock-counts.ts`) is one count of one store. The newest accepted count is what is on board; whoever counts
+a store reads the counts before theirs. A table holds at most 200 lines, so this is not a full spare parts system.
+
+`psc-readiness`, `vetting-readiness` and `inspection-on-board` (`inspection-forms.ts`): every check answered No needs an
+open point with a person. One visit is recorded once: the office form is refused when the ship already sent the same inspection.
+
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
 
@@ -110,6 +119,7 @@ whoever may read the record may open them.
 | PATCH | /api/v2/forms/templates/:id | same, with a reason (rename, retire) |
 | GET, POST | /api/v2/forms/starter-library, /install | read: signed in; install: as above |
 | GET | /api/v2/forms/records[?side&departmentCode&category&templateId&status&vesselId&from&to&search&waitingOnMe&mine&involvesMe&open&starterKeys&sent] | what the user may see |
+| GET | /api/v2/forms/ship-certificates[?vesselId] | the newest record of each certificate the user may see |
 | POST | /api/v2/forms/records | roles in the version's `filledBy` |
 | PATCH | /api/v2/forms/records/:id | author, draft or returned |
 | POST | /api/v2/forms/records/:id/submit | author |

@@ -8,9 +8,11 @@ import { ago, ahead, as, evidenceFrom, login, PASSWORD, randomCode, randomImo, s
 let env: TestEnv;
 let admin: string;
 let vessel: string;
+let clientId: string;
+const ids: Record<string, string> = {};
 const tok: Record<string, string> = {};
 const tpl: Record<string, any> = {};
-const SHIP = ['master', 'chief-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'cook-steward', 'welder', 'third-officer'];
+const SHIP = ['master', 'chief-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'cook-steward', 'welder', 'third-officer', 'second-officer', 'bosun'];
 
 async function api(who: string, method: 'GET' | 'POST', url: string, payload?: unknown) {
   const res = await env.app.inject({ method, url, headers: as(who === 'admin' ? admin : tok[who]!), payload: payload as any });
@@ -41,10 +43,10 @@ const jobOrder = { title: 'Overhaul purifier', equipment: 'Purifier 1', type: 'R
 beforeAll(async () => {
   env = await startTestApp();
   const c = await seedClient(env.owner, 'S');
+  clientId = c.clientId;
   admin = (await login(env.app, c.adminEmail)).token!;
   vessel = (await api('admin', 'POST', '/api/v2/admin/vessels', { code: randomCode(), imo: randomImo(), name: 'MV One' })).body.id;
-  const ids: Record<string, string> = {};
-  for (const r of [...SHIP, 'ops-manager', 'tech-director', 'port-engineer', 'crewing-officer', 'dpa']) {
+  for (const r of [...SHIP, 'qhse-manager', 'ops-manager', 'tech-director', 'port-engineer', 'crewing-officer', 'dpa']) {
     const email = `${r}.${Math.random().toString(36).slice(2, 8)}@example.com`;
     const res = await api('admin', 'POST', '/api/v2/admin/users', { email, fullName: `Test ${r}`, roleKey: r, temporaryPassword: PASSWORD, accessValidFrom: ago(1) });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
@@ -355,7 +357,7 @@ describe("the Master's orders", () => {
     expect(await inbox('third-officer')).not.toContain(id);
     expect(await inbox('chief-officer')).toContain(id);
     const seen = (await open('master', id)).body;
-    expect(seen.signatures).toMatchObject([{ name: 'Test chief-officer', at: null }, { name: 'Test third-officer', at: expect.any(String) }]);
+    expect(seen.signatures).toMatchObject([{ name: 'Test chief-officer', at: null }, { name: 'Test second-officer', at: null }, { name: 'Test third-officer', at: expect.any(String) }]);
     expect(seen.canAcknowledge).toBe(false);
     expect((await send('chief-officer', 'night-orders', night())).status).toBe(403);
   });
@@ -412,5 +414,96 @@ describe('stability, dangerous goods, mooring and bunkers', () => {
     const reading = { takenOn: '2026-12-20', kind: 'Vibration', readings: [{ equipment: 'Turbocharger', value: 9, limit: 7 }] };
     expect(await refused('second-engineer', 'condition-readings', reading)).toMatch(/over its limit/);
     expect((await send('second-engineer', 'condition-readings', { ...reading, action: 'Bearing ordered' })).status).toBe(200);
+  });
+});
+
+describe('ship certificates', () => {
+  const refused = async (values: object) => { const r = await send('chief-officer', 'ship-certificate', values); expect(r.status).toBe(400); return r.body.message; };
+  const held = async (who: string) => (await api(who, 'GET', `/api/v2/forms/ship-certificates?vesselId=${vessel}`)).body.items;
+  it('the newest record of each certificate is on the list, checked or not', async () => {
+    const scan = async () => (await evidenceFrom(env.app, tok['chief-officer']!, 'c.pdf')).map((x) => ({ ...x, name: 'c.pdf' }));
+    const cert = { certificate: 'International Load Line Certificate', reason: 'New or renewed', kind: 'Full term', number: 'LL-1', issuedBy: 'Class', issuedOn: '2022-01-10', expiresOn: '2027-01-09' };
+    const first = await send('chief-officer', 'ship-certificate', { ...cert, scan: await scan() });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    // Not accepted yet: on the list, but marked.
+    expect(await held('master')).toMatchObject([{ number: 'LL-1', checked: false, waitingOn: 'Master' }]);
+    await act('master', first.body.id, 'accept');
+    expect(await held('chief-engineer')).toMatchObject([{ number: 'LL-1', checked: false, waitingOn: 'Technical Superintendent' }]);
+    // Nobody is Technical Superintendent here, so this appoints one.
+    const email = `ts.${Math.random().toString(36).slice(2, 8)}@example.com`;
+    const ts = await api('admin', 'POST', '/api/v2/admin/users', { email, fullName: 'Test TS', roleKey: 'tech-superintendent', temporaryPassword: PASSWORD, accessValidFrom: ago(1) });
+    tok.ts = (await login(env.app, email)).token!;
+    const o = await env.owner.connect();
+    try {
+      await o.query('begin');
+      await o.query(`select set_config('app.client_id', $1, true)`, [clientId]);
+      await o.query(`insert into vessel_assignments (client_id, vessel_id, area_code, user_id, valid_from, kind, covering_for_user_id, reason)
+        values ($1, $2, 'WHS', $3, now() - interval '1 day', 'cover', $4, 'On leave')`, [clientId, vessel, ts.body.id, ids.dpa]);
+      await o.query('commit');
+    } finally { o.release(); }
+    expect((await act('ts', first.body.id, 'accept')).body.status).toBe('closed');
+    expect(await held('ts')).toMatchObject([{ number: 'LL-1', checked: true, waitingOn: null }]);
+    await send('chief-officer', 'ship-certificate', { ...cert, number: 'LL-2', issuedOn: '2026-12-01', expiresOn: '2031-11-30', scan: await scan() });
+    const gear = { ...cert, certificate: 'Cargo gear certificate', number: 'CG', expiresOn: '2027-05-01' };
+    await send('chief-officer', 'ship-certificate', { ...gear, item: 'Crane 1', scan: await scan() });
+    await send('chief-officer', 'ship-certificate', { ...gear, item: 'Crane 2', scan: await scan() });
+    expect((await held('master')).map((c: any) => [c.number, c.item])).toEqual([['CG', 'Crane 1'], ['CG', 'Crane 2'], ['LL-2', null]].map((x) => expect.arrayContaining(x)));
+    expect((await send('chief-officer', 'ship-certificate', { ...gear, item: ' crane 2', reason: 'No longer held', remarks: 'Crane removed' })).status).toBe(200);
+    expect((await held('master')).map((c: any) => c.number)).toEqual(['CG', 'LL-2']);
+    expect(await held('cook-steward')).toEqual([]);
+
+    expect(await refused(cert)).toMatch(/scan/);
+    expect(await refused({ ...cert, scan: await scan(), expiresOn: undefined })).toMatch(/expiry date/);
+    expect(await refused({ ...cert, scan: await scan(), expiresOn: '2021-01-01' })).toMatch(/expire after/);
+    expect(await refused({ ...cert, certificate: 'Other', scan: await scan() })).toMatch(/name of the certificate/);
+  });
+});
+
+describe('stock counts', () => {
+  const line = { item: 'Fuel injector', partNumber: 'F-1', onBoard: 2, unit: 'pcs', minimum: 4 };
+  it('the next person who counts a store reads the last count, others do not', async () => {
+    const paint = await send('bosun', 'stock-deck', { validFrom: '2026-12-20', items: [{ item: 'Paint', onBoard: 40, unit: 'l', minimum: 20 }] });
+    expect(paint.body.waitingOn.roleKey).toBe('chief-officer');
+    const count = await send('master', 'stock-medicines', { validFrom: '2026-12-20', items: [line] });
+    expect(count.status).toBe(403);
+    // The Chief Officer counted, the Master accepts, the Second Officer reads it and the cook does not.
+    const meds = (await send('chief-officer', 'stock-medicines', { validFrom: '2026-12-20', items: [{ item: 'Paracetamol 500 mg', onBoard: 90, unit: 'pcs', bestBefore: '2027-04-01' }] })).body;
+    expect((await open('second-officer', meds.id)).status).toBe(404);
+    expect((await act('master', meds.id, 'accept')).body.status).toBe('closed');
+    expect((await open('second-officer', meds.id)).status).toBe(200);
+    expect((await open('cook-steward', meds.id)).status).toBe(404);
+  });
+  it('a line needs a quantity and a unit, and is not on the list twice', async () => {
+    const spares = (items: object[]) => send('second-engineer', 'stock-spares', { validFrom: '2026-12-20', items });
+    expect((await spares([line])).status).toBe(200);
+    expect((await spares([{ item: 'Gasket' }])).body.message).toMatch(/Line 1/);
+    expect((await spares([line, { ...line, item: ' fuel injector' }])).body.message).toMatch(/twice/);
+    expect((await spares([line, { ...line, place: 'Bridge deck locker' }])).status).toBe(200);
+  });
+});
+
+describe('inspections', () => {
+  it('every check answered No needs an open point with a person', async () => {
+    const lists = tpl['psc-readiness'].version.fields.filter((x: any) => x.type === 'checklist');
+    const answers = Object.fromEntries(lists.map((l: any) => [l.key, Object.fromEntries(l.options.map((o: string) => [o, 'yes']))]));
+    const check = { checkedOn: '2026-12-20', port: 'Rotterdam', ...answers };
+    expect((await send('second-engineer', 'psc-readiness', check)).body.waitingOn.roleKey).toBe('master');
+    answers.engine[Object.keys(answers.engine)[0]!] = 'no';
+    expect((await send('second-engineer', 'psc-readiness', { ...check, ...answers })).body.message).toMatch(/1 check is/);
+    expect((await send('second-engineer', 'psc-readiness', { ...check, open: [{ point: 'Leak at purifier', action: 'New seal', who: '3E' }] })).status).toBe(200);
+  });
+  it('one visit is recorded once, and its result must fit the list', async () => {
+    const visit = { regime: 'Paris MoU', inspectedAt: ago(5), port: 'Rotterdam', outcome: 'Deficiencies or observations', deficiencyList: [{ code: '01101', finding: 'Certificate missing', action: 'Rectify before departure' }] };
+    expect((await send('master', 'inspection-on-board', { ...visit, deficiencyList: [] })).body.message).toMatch(/List the/);
+    expect((await send('master', 'inspection-on-board', { ...visit, outcome: 'No deficiencies' })).body.message).toMatch(/some are listed/);
+    expect((await send('master', 'inspection-on-board', { ...visit, outcome: 'Detained' })).body.message).toMatch(/company at once/);
+    const sent = await send('master', 'inspection-on-board', visit);
+    expect(sent.body.waitingOn.roleKey, JSON.stringify(sent.body)).toBe('qhse-manager');
+    expect((await send('chief-officer', 'inspection-on-board', visit)).status).toBe(409);
+    const office = { regime: 'Paris MoU', inspectedAt: visit.inspectedAt, port: 'Rotterdam', outcome: 'Deficiencies, not detained', deficiencies: 1, remarks: 'As told by the agent' };
+    const twice = await send('qhse-manager', 'inspection-record', office);
+    expect(twice.status).toBe(409);
+    expect(twice.body.message).toContain(sent.body.reference);
+    expect((await send('qhse-manager', 'inspection-record', { ...office, regime: 'CDI' })).status).toBe(200);
   });
 });

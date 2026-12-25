@@ -33,9 +33,12 @@ import { checkNotRepeated, differentFromSchema, firstHeldStep, isIncidentForm, l
 import { checkOfficeForm, needsVessel, passesOverVacant } from './office-forms.js';
 import { checkPostedList } from './posted-lists.js';
 import { checkRestHours } from './rest-hours.js';
+import { checkInspectionForm, checkInspectionNotRepeated, isInspection } from './inspection-forms.js';
 import { reviewRefusal } from './review.js';
 import { isOrder, loadSignatures, signsOrders } from './orders.js';
 import { checkOperationsForm } from './ship-operations-forms.js';
+import { checkShipCertificate } from './ship-certificates.js';
+import { checkStockCount } from './stock-counts.js';
 import { checkShipForm } from './ship-forms.js';
 import { attachFiles } from '../files/files.service.js';
 import { checkVoyageForm } from './voyage-forms.js';
@@ -260,7 +263,8 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       let rec = await loadVisible(tx, viewer, id);
       if (rec.createdBy.id !== who.userId) throw forbidden('Only the author can submit this form');
       const isIncident = isIncidentForm(rec.template.starterKey);
-      if (isIncident) {
+      const inspection = isInspection(rec.template.starterKey) && rec.vessel !== null;
+      if (isIncident || inspection) {
         await lockIncidents(tx, rec.vessel!.id);
         rec = await loadVisible(tx, viewer, id); // it may have been sent while this one waited
       }
@@ -271,6 +275,10 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkPostedList(rec.template.starterKey, rec.values);
       checkVoyageForm(rec.template.starterKey, rec.values);
       checkOperationsForm(rec.template.starterKey, rec.values);
+      checkShipCertificate(rec.template.starterKey, rec.values);
+      checkStockCount(rec.template.starterKey, rec.values);
+      checkInspectionForm(rec.template.starterKey, rec.values);
+      if (inspection) await checkInspectionNotRepeated(tx, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values });
       const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
