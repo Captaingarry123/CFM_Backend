@@ -8,9 +8,10 @@
  */
 import { z } from 'zod';
 import { badRequest } from '../../shared/errors.js';
+import { MAX_FILES } from '../files/files.service.js';
 
 export const FIELD_TYPES = [
-  'text', 'textarea', 'number', 'date', 'datetime', 'time', 'select', 'multiselect', 'yesno', 'checklist', 'table',
+  'text', 'textarea', 'number', 'date', 'datetime', 'time', 'select', 'multiselect', 'yesno', 'checklist', 'table', 'file',
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
@@ -51,6 +52,10 @@ export const fieldsSchema = z.array(fieldSchema).min(1).max(150).superRefine((fi
   }
 });
 
+/** An answer to a file question names uploaded files. The name and checksum come from the server when the form is sent. */
+const fileAnswer = z.array(z.object({ fileId: z.uuid(), name: z.string().max(300), sha256: z.string().max(64).optional() }).strict()).max(MAX_FILES);
+export type FileAnswer = z.infer<typeof fileAnswer>;
+
 const CHECK_ANSWERS = ['yes', 'no', 'na'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^\d{2}:\d{2}$/;
@@ -88,6 +93,8 @@ function checkValue(f: FieldDef, v: unknown): string | null {
     case 'table':
       return Array.isArray(v) && v.length <= 200 && v.every((row) => row && typeof row === 'object' && !Array.isArray(row))
         ? null : 'must be a list of rows';
+    case 'file':
+      return fileAnswer.safeParse(v).success ? null : `must be up to ${MAX_FILES} uploaded files`;
   }
 }
 

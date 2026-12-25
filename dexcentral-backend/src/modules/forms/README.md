@@ -65,14 +65,23 @@ history tells the Master which rule was not met.
 Once the Master accepts one, everyone on board can read it. A schedule that leaves too little
 rest is refused, because it is a plan and not a record of what happened.
 
+`voyage-forms.ts` holds the voyage plan, the checks before arrival and departure, the arrival and
+departure reports, the statement of facts, the cargo plan and the cargo watch log. A plan that
+breaks its own limits (under-keel clearance, GM, bending moment, draft at the berth) is refused.
+The Second and Third Officer read the plans once accepted and the other records once sent.
+
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
 
 An appraisal or a complaint is about a person, and a security log is confidential: on board only its author, the Master and
 the rank it waits on can open it (`CONFIDENTIAL` in `access.ts`).
 
-A client that installed the library earlier keeps its own versions of the forms: running
-the install again adds the new ones, but does not change who may fill in the old ones.
+A client that installed the library earlier gets the new forms by running the install again. A form that
+DexCentral improved since then gets a new version, unless the client ever changed it: their wording is
+part of their SMS.
+
+A `file` question takes uploaded files. Sending the form ties them to the record (`attachFiles`), so
+whoever may read the record may open them.
 
 ## Tables (migration `100_forms.sql`)
 

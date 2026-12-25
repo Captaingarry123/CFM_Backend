@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ago, as, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
+import { withContext } from '../src/db/context.js';
 import { STARTER_LIBRARY } from '../src/modules/forms/starter-library.js';
 import { reviewRefusal } from '../src/modules/forms/review.js';
 
@@ -84,6 +85,23 @@ describe('starter library and catalogue', () => {
     const all = await api(adminA, 'GET', '/api/v2/forms/templates');
     for (const x of all.body.items) tpl[x.code] = x.id;
     expect(Object.keys(tpl)).toEqual(expect.arrayContaining(['GHR', 'NMR', 'NCR', 'TBT']));
+  });
+
+  it('brings a form up to date, unless the company changed it', async () => {
+    const all = (await api(adminA, 'GET', '/api/v2/forms/templates')).body.items;
+    const [old, own] = ['log-entry', 'permit-general'].map((key) => all.find((x: any) => x.starterKey === key));
+    const { clientId } = A;
+    await withContext(env.owner, { clientId, userId: null }, async (tx) => { // as if installed before DexCentral improved them
+      await tx.query(`update form_template_versions set fields = fields - 0 where template_id = any($1)`, [[old.id, own.id]]);
+    });
+    const { fields, filledBy, reviewChain } = (await api(adminA, 'GET', `/api/v2/forms/templates/${own.id}`)).body.version;
+    expect((await api(adminA, 'POST', `/api/v2/forms/templates/${own.id}/versions`, { fields, filledBy, reviewChain, reason: 'Our own wording' })).status).toBe(201);
+    const offered = (await api(adminA, 'GET', '/api/v2/forms/starter-library')).body.items.filter((x: any) => x.update).map((x: any) => x.key);
+    expect(offered).toEqual(['log-entry']);
+    expect((await api(adminA, 'POST', '/api/v2/forms/starter-library/install', {})).body).toMatchObject({ installed: [], updated: ['log-entry'] });
+    const now = (await api(adminA, 'GET', `/api/v2/forms/templates/${old.id}`)).body.version;
+    expect([now.number, now.fields.length]).toEqual([2, old.version.fields.length]);
+    expect((await api(adminA, 'POST', '/api/v2/forms/starter-library/install', {})).body.updated).toEqual([]);
   });
 
   it('shows each role only the forms it may start', async () => {
