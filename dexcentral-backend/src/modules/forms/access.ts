@@ -12,7 +12,7 @@
  *       kept from people who do not need it (ISPS Code A/10.4), so on board only its
  *       author, the Master and the rank it waits on see it;
  *       other ranks: their own records and records waiting on their rank;
- *       whoever counts a store or checks the bridge equipment: every accepted one, also by the person before them;
+ *       whoever counts a store, checks equipment, takes readings or writes a daily report: every accepted one, also by the person before them;
  *       everyone on board: a muster list or watch schedule once it was accepted, and weather observations;
  *       officers of the watch: also the Master's orders, voyage and cargo plans once accepted, and the other
  *       voyage and cargo records once sent;
@@ -36,6 +36,8 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
 import { ORDERS } from './orders.js';
 import { BRIDGE_SHARED, WEATHER } from './bridge-forms.js';
+import { EQUIPMENT_CHECKS } from './equipment-checks.js';
+import { MACHINERY_SHARED } from './machinery-forms.js';
 import { POSTED } from './posted-lists.js';
 import { STOCK } from './stock-counts.js';
 import { WATCH_READS_ACCEPTED, WATCH_READS_SENT } from './voyage-forms.js';
@@ -44,7 +46,7 @@ const WATCH_OFFICERS = ['second-officer', 'third-officer'];
 /** Everyone on board reads these once they are closed. */
 const READ_BY_ALL = [...POSTED, WEATHER];
 /** Whoever fills these in reads the accepted ones before theirs. */
-const READ_BY_FILLERS = [...STOCK, ...BRIDGE_SHARED];
+const READ_BY_FILLERS = [...STOCK, ...EQUIPMENT_CHECKS, ...BRIDGE_SHARED, ...MACHINERY_SHARED];
 export const SHIPBOARD_HEADS = ['master', 'chief-officer', 'chief-engineer', 'second-engineer'];
 /** About a named person, or about security: not for the other heads of department on board. */
 export const CONFIDENTIAL = ['crew-appraisal', 'onboard-complaint', 'security-log'];

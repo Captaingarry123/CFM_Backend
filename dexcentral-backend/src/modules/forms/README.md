@@ -87,9 +87,13 @@ a store reads the counts before theirs. A table holds at most 200 lines, so this
 `psc-readiness`, `vetting-readiness` and `inspection-on-board` (`inspection-forms.ts`): every check answered No needs an
 open point with a person. One visit is recorded once: the office form is refused when the ship already sent the same inspection.
 
-`bridge-forms.ts` holds the equipment checks (`equipment-*`), compass errors, chart corrections, publications, weather
-observations and heavy weather reports. The newest accepted equipment check, chart correction and publications list is
-what is true now. Weather observations are read by everyone on board. There is no forecast: the server has no source for one.
+`equipment-checks.ts` holds one list for each group of equipment (`equipment-*`) and the calibration register, and
+`bridge-forms.ts` compass errors, chart corrections, publications, weather observations and heavy weather reports. The
+newest accepted equipment check, chart correction and publications list is what is true now. Weather observations are read by everyone on board. There is no forecast: the server has no source for one.
+
+`machinery-forms.ts` holds what the engineers and the ETO measure and test, and the daily reports. The limits are typed
+with the readings, because they come from the maker's manual: the server compares, it does not know them. Readings of a
+watch have no review; a value outside its limits needs a remark.
 
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
