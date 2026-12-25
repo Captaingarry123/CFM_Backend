@@ -4,7 +4,7 @@
  * work, limits come from the client, and Risk & Compliance can read but not edit.
  */
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
-import { ago, as, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
+import { ago, as, evidenceFrom, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
 
 let env: TestEnv;
 let admin: string;
@@ -36,7 +36,7 @@ async function setGiftLimit(change: Record<string, unknown>) {
 }
 
 const note = 'Checked and recorded in the file';
-const evidence = [{ name: 'photo-of-new-procedure.pdf' }];
+const evidence = (who: string) => evidenceFrom(env.app, tok[who]!);
 
 beforeAll(async () => {
   env = await startTestApp();
@@ -73,16 +73,16 @@ describe('risk treatment actions reach the owner in any department', () => {
     }
     const rec = (await raise('Helena', 'RTA', { ownerRole: 'crewing-manager', action: 'Weekly certificate review', dueDate: '2027-02-01' })).json();
     expect((await act('Maria', rec.id, 'implemented', { values: { result: 'implemented', workDone: 'Done it' } })).statusCode).toBe(400); // no evidence
-    expect((await act('Olivia', rec.id, 'implemented', { evidence, values: { result: 'implemented', workDone: 'Done it' } })).statusCode).toBe(404); // cannot even see it
+    expect((await act('Olivia', rec.id, 'implemented', { evidence: await evidence('Olivia'), values: { result: 'implemented', workDone: 'Done it' } })).statusCode).toBe(404); // cannot even see it
     const implemented = { result: 'implemented', workDone: 'Weekly review added to the crewing checklist' };
-    expect((await act('Maria', rec.id, 'implemented', { evidence, values: { result: 'maybe' } })).statusCode).toBe(400); // bad form value
-    const done1 = await act('Maria', rec.id, 'implemented', { evidence, values: implemented });
+    expect((await act('Maria', rec.id, 'implemented', { evidence: await evidence('Maria'), values: { result: 'maybe' } })).statusCode).toBe(400); // bad form value
+    const done1 = await act('Maria', rec.id, 'implemented', { evidence: await evidence('Maria'), values: implemented });
     expect(done1.statusCode).toBe(200);
     expect(done1.json().step).toBe('verify');
     expect((await act('Maria', rec.id, 'verified')).statusCode).toBe(403);                       // not her step
     const ret = await act('Helena', rec.id, 'return', { note: 'Evidence is from last year' });
     expect(ret.json(), ret.body).toMatchObject({ step: 'implement' });
-    await act('Maria', rec.id, 'implemented', { evidence, values: implemented });
+    await act('Maria', rec.id, 'implemented', { evidence: await evidence('Maria'), values: implemented });
     const final = await act('Helena', rec.id, 'verified', { values: { effective: 'K29 back to green for 4 weeks' } });
     expect(final.json()).toMatchObject({ status: 'done', outcome: 'verified', owner: null });
     expect(final.json().history.map((h: any) => h.action)).toEqual(['raise', 'implemented', 'return', 'implemented', 'verified']);
@@ -144,14 +144,14 @@ describe('bank-detail changes and screening', () => {
   it('a possible match goes to R1, who suspends or blacklists, then R3 updates the record', async () => {
     const rec = (await raise('Bella', 'SCR', { partyType: 'charterer', partyName: 'Example Chartering SA', country: 'PA' })).json();
     const lists = ['OFAC SDN', 'EU consolidated', 'UN', 'UK OFSI'];
-    const matched = (await act('Aylin', rec.id, 'possible_match', { values: { listsChecked: lists, matchDetails: 'Name similar to a listed entity' } })).json();
+    const matched = (await act('Aylin', rec.id, 'possible_match', { evidence: await evidence('Aylin'), values: { listsChecked: lists, matchDetails: 'Name similar to a listed entity' } })).json();
     expect(matched.owner.role).toBe('risk-compliance-manager');
     expect(matched.myActions).toEqual([]);
     const decided = (await act('Helena', rec.id, 'suspend', { values: { decisionReason: 'Same registration number' } })).json();
     expect(decided).toMatchObject({ step: 'update', status: 'open', owner: { role: 'compliance-officer' } });
     expect((await act('Ayse', rec.id, 'updated', { values: { nextScreening: '2027-06-30' } })).json()).toMatchObject({ status: 'done', outcome: 'suspended' });
     const clear = (await raise('Bella', 'SCR', { partyType: 'vendor', partyName: 'Example Supplies BV' })).json();
-    expect((await act('Aylin', clear.id, 'clear', { values: { listsChecked: lists, nextScreening: '2027-12-01' } })).json())
+    expect((await act('Aylin', clear.id, 'clear', { evidence: await evidence('Aylin'), values: { listsChecked: lists, nextScreening: '2027-12-01' } })).json())
       .toMatchObject({ status: 'done', outcome: 'clear', data: { nextScreening: '2027-12-01' } });
   });
 

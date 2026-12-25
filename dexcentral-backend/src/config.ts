@@ -17,6 +17,9 @@ const schema = z.object({
   // Proxies in front of the API whose X-Forwarded-For we trust. AWS: 2 (CloudFront, then the
   // load balancer, which only accepts CloudFront). Local: 1. Too high lets clients fake their IP.
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(3).default(1),
+  // Where uploaded files are kept: the S3 bucket in AWS, or a folder on a developer's machine.
+  DOCUMENTS_BUCKET: z.string().min(3).optional(),
+  DOCUMENTS_DIR: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 

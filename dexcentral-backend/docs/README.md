@@ -41,6 +41,7 @@ src/
     admin/             users, vessels, vessel portfolios and leave cover
     audit/             append-only audit trail and the History endpoint
     references/        reference numbers like CRW-SON-27-000877
+    files/             uploading, attaching and opening documents (S3 in AWS, a folder locally)
 test/                  API tests against a real PostgreSQL
 ```
 
@@ -82,4 +83,6 @@ and write an audit entry in that same transaction.
 | POST | /api/v2/suppliers/:id/screen | the same, and Risk & Compliance |
 | GET | /api/v2/department-reports | signed in; the reports they send, receive or may read |
 | GET | /api/v2/admin/approval-rules | client admin, Managing Director, Risk & Compliance. A change is a workflow record (APL) that the Managing Director confirms |
+| POST | /api/v2/files | signed in; PDF, JPG, PNG, DOCX, XLSX up to 10 MB |
+| GET | /api/v2/files/:id | its uploader until it is attached, then whoever may read its record; only after a clean virus scan |
 | GET | /api/v2/audit?entityType=&entityId= | depends on the record |

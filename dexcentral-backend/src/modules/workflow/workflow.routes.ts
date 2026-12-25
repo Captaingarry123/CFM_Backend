@@ -2,10 +2,11 @@
  * Shared workflow engine and the Live Inbox, for every portal.
  *
  *   GET  /api/v2/workflows                      the workflow definitions (steps, actions, form fields)
- *   POST /api/v2/workflow-records               raise a record: { workflow, title, vesselId?, data }
+ *   POST /api/v2/workflow-records               raise a record: { workflow, title, vesselId?, data, evidence? }
  *   GET  /api/v2/workflow-records               records I may see (?workflow=GFT&status=open)
  *   GET  /api/v2/workflow-records/:id           one record with its full history and my next actions
  *   POST /api/v2/workflow-records/:id/actions   { action, note?, values?, evidence? }
+ *                                               evidence: [{ fileId }], uploaded first with POST /api/v2/files
  *   GET  /api/v2/inbox                          waiting for me (workflows and forms), and raised by me and still open
  *
  * Who sees a record: the person who raised it, people who own its current step,
@@ -24,6 +25,7 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { visibleVesselIds } from '../../shared/permissions.js';
 import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
+import { attachFiles, fileRefs, type AttachedFile } from '../files/files.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { applyApprovedLimitChange, assertRegisterCodes } from '../risk/risk.routes.js';
 import { formsWaitingFor } from '../forms/review.js';
@@ -201,23 +203,22 @@ async function assertSenior(tx: Tx, targetId: unknown, than: Person) {
   if (target.id === than.id || target.level >= than.level) throw badRequest('Escalate to someone more senior');
 }
 
-const evidence = z.array(z.object({
-  name: z.string().trim().min(1).max(200),
-  documentId: z.string().max(100).optional(),
-})).max(20);
+/** As the history shows them. Records from before files could be uploaded have only a name. */
+const evidenceJson = (files: AttachedFile[]) => JSON.stringify(files.map(({ fileId, name }) => ({ fileId, name })));
 
 const createSchema = z.object({
   workflow: z.string().regex(/^[A-Z]{2,4}$/),
   title: z.string().trim().min(3).max(300),
   vesselId: uuid.optional(),
   data: z.record(z.string(), z.unknown()),
+  evidence: fileRefs.default([]),
 });
 
 const actionSchema = z.object({
   action: z.string().regex(/^[a-z_]{2,40}$/),
   note: z.string().trim().max(4000).optional(),
   values: z.record(z.string(), z.unknown()).optional(),
-  evidence: evidence.optional(),
+  evidence: fileRefs.default([]),
 });
 
 const listSchema = z.object({
@@ -277,11 +278,12 @@ export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown) 
     [who.clientId, ref, def.code, step, body.title, body.vesselId ?? null, who.userId, owner.role, owner.userId, due, excluded, data,
       def.readers?.when === 'raised' ? def.readers.roles(ctx) : [], prepared?.dedupeKey ?? null]);
   const id = rows[0].id;
+  const files = await attachFiles(tx, who, body.evidence.map((e) => e.fileId), ENTITY, id);
   await tx.query(
-    `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers)
-     values ($1, $2, null, $3, 'raise', $4, $5, $6)`,
-    [who.clientId, id, step, who.userId, who.roleKey, data]);
-  await recordAudit(tx, who, { entityType: ENTITY, entityId: id, entityRef: ref, action: 'raise', after: { workflow: def.code, step, owner, data } });
+    `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers, evidence)
+     values ($1, $2, null, $3, 'raise', $4, $5, $6, $7)`,
+    [who.clientId, id, step, who.userId, who.roleKey, data, evidenceJson(files)]);
+  await recordAudit(tx, who, { entityType: ENTITY, entityId: id, entityRef: ref, action: 'raise', after: { workflow: def.code, step, owner, data, ...(files.length ? { files } : {}) } });
   return withDetail(tx, who, await loadVisible(tx, who, id));
 }
 
@@ -380,16 +382,17 @@ export function registerWorkflowRoutes(app: FastifyInstance, db: Db): void {
                 due_at = $7, data = $8, reader_roles = coalesce($9, reader_roles), updated_at = now() where id = $1`,
         [id, verdict.ended ? r.step : verdict.to, verdict.ended ?? 'open', verdict.outcome, owner.role, owner.userId, due, data,
           verdict.ended === 'done' && def.readers?.when === 'done' ? def.readers.roles({ ...ctx, data }) : null]);
+      const files = await attachFiles(tx, who, body.evidence.map((e) => e.fileId), ENTITY, id);
       await tx.query(
         `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, note, answers, evidence)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [who.clientId, id, r.step, verdict.ended ?? verdict.to, body.action, who.userId, who.roleKey, body.note ?? null,
-          JSON.stringify(verdict.answers), JSON.stringify(body.evidence ?? [])]);
+          JSON.stringify(verdict.answers), evidenceJson(files)]);
       await recordAudit(tx, who, {
         entityType: ENTITY, entityId: id, entityRef: r.ref, action: body.action, reason: body.note ?? null,
         before: { step: r.step, status: r.status, owner: r.owner_role, ownerUserId: r.owner_user_id },
         after: { step: verdict.ended ? r.step : verdict.to, status: verdict.ended ?? 'open', owner: owner.role, ownerUserId: owner.userId,
-          outcome: verdict.outcome, values: verdict.answers },
+          outcome: verdict.outcome, values: verdict.answers, ...(files.length ? { files } : {}) },
       });
       return withDetail(tx, who, await loadVisible(tx, who, id));
     });
