@@ -17,11 +17,12 @@
  * and compliance records in starter-safety-forms.ts, the lists it posts in posted-lists.ts, its voyage and
  * cargo forms in voyage-forms.ts, the Master's orders in orders.ts, stability, mooring and bunkers in
  * ship-operations-forms.ts, its certificates in ship-certificates.ts, its stores in stock-counts.ts, inspections
- * on board in inspection-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * on board in inspection-forms.ts, bridge equipment, charts and weather in bridge-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
  * follows once Ganesh confirms it.
  */
 import { CLEAN, DETAINED, DRILL, INSPECTION, REGIMES } from './office-forms.js';
 import { ALL_RANKS, f, GARBAGE_CATEGORIES, OFFICERS, req, type StarterForm } from './starter-helpers.js';
+import { BRIDGE_FORMS } from './bridge-forms.js';
 import { INSPECTION_FORMS } from './inspection-forms.js';
 import { ORDER_FORMS } from './orders.js';
 import { OPERATIONS_FORMS } from './ship-operations-forms.js';
@@ -368,5 +369,6 @@ export const STARTER_LIBRARY: StarterForm[] = [
   ...CERTIFICATE_FORMS,
   ...STOCK_FORMS,
   ...INSPECTION_FORMS,
+  ...BRIDGE_FORMS,
   ...TECHNICAL_FORMS,
 ];

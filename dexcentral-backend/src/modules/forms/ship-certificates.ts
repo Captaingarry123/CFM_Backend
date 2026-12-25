@@ -7,14 +7,18 @@
  *
  * A record that still waits for review is on the list, marked as not checked. Otherwise a ship
  * with a renewed certificate would show the old, expired one until the office reads its inbox.
+ *
+ * The Live Inbox reminds of a certificate that ends, or whose survey window closes, within 90 days.
+ * The reminder goes away when the ship sends the renewed or endorsed certificate, not when somebody
+ * clicks it away.
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { withContext } from '../../db/context.js';
-import type { Db } from '../../db/pool.js';
+import type { Db, Tx } from '../../db/pool.js';
 import { badRequest } from '../../shared/errors.js';
 import { parse, uuid } from '../../shared/validation.js';
-import { loadViewer, visibleRecordsSql } from './access.js';
+import { loadViewer, visibleRecordsSql, type Viewer } from './access.js';
 import { f, req, type StarterForm } from './starter-helpers.js';
 
 export const SHIP_CERTIFICATE = 'ship-certificate';
@@ -75,38 +79,69 @@ export function checkShipCertificate(starterKey: string | null, v: Record<string
   if (v.surveyUntil < v.surveyFrom) throw badRequest('The survey window must close after it opens');
 }
 
+/** The newest record of every certificate the viewer may read. Certificates no longer held are left out. */
+async function certificatesHeld(tx: Tx, viewer: Viewer, vesselId: string | null) {
+  const params: unknown[] = [];
+  const visible = visibleRecordsSql(viewer, params);
+  params.push(SHIP_CERTIFICATE, vesselId, NO_LONGER_HELD);
+  const [key, vessel, gone] = [params.length - 2, params.length - 1, params.length].map((n) => `$${n}`);
+  const { rows } = await tx.query(
+    `select * from (
+       select distinct on (r.vessel_id, r."values"->>'certificate', lower(btrim(coalesce(r."values"->>'item', ''))))
+              r.id, r.reference, r.status, r.submitted_at, r."values" as v, r.vessel_id, t.title, ves.name as vessel_name,
+              ro.name as waiting_role_name, cu.full_name as sent_by
+         from form_records r
+         join form_templates t on t.id = r.template_id
+         join form_template_versions v on v.id = r.template_version_id
+         join vessels ves on ves.id = r.vessel_id
+         join users cu on cu.id = r.created_by
+         left join roles ro on ro.key = r.waiting_role
+        where t.starter_key = ${key} and (${vessel}::uuid is null or r.vessel_id = ${vessel}) and ${visible}
+          and r.status in ('submitted', 'under_review', 'closed')
+        order by r.vessel_id, r."values"->>'certificate', lower(btrim(coalesce(r."values"->>'item', ''))), r.submitted_at desc
+     ) newest where v->>'reason' is distinct from ${gone}
+     order by v->>'expiresOn' nulls last, v->>'certificate'`, params);
+  return rows;
+}
+
+const REMINDED = ['master', 'chief-officer', 'tech-superintendent'];
+/** Time to plan a survey or a visit of class. The list on the screen uses the same. */
+const REMIND_DAYS = 90;
+const MS_PER_DAY = 86_400_000;
+
+/** Certificates of the user's ships that end soon, the first to end first. For the Live Inbox. */
+export async function certificatesEnding(tx: Tx, viewer: Viewer) {
+  if (!REMINDED.includes(viewer.who.roleKey)) return [];
+  const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+  const today = isoDay(Date.now());
+  const limit = isoDay(Date.now() + REMIND_DAYS * MS_PER_DAY);
+  return (await certificatesHeld(tx, viewer, null)).flatMap((r) => {
+    const dates = [{ on: r.v.expiresOn, what: 'Expires' }, { on: r.v.surveyUntil, what: 'Survey window closes' }]
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.on ?? '') && d.on <= limit).sort((a, b) => a.on.localeCompare(b.on));
+    if (!dates[0]) return [];
+    const { on, what } = dates[0];
+    return [{
+      id: r.id as string, ref: r.reference as string, title: r.title as string,
+      subject: [r.v.certificate, r.v.item].filter(Boolean).join(', '), vesselName: r.vessel_name as string, from: r.sent_by as string,
+      raisedAt: r.submitted_at.toISOString() as string, step: on < today ? 'Date passed: renew' : `${what}: renew`,
+      // Noon UTC is the same date on nearly every clock; midnight would show the next day in Asia.
+      dueAt: `${on}T12:00:00.000Z`, overdue: on < today,
+    }];
+  }).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+}
+
 export function registerShipCertificateRoutes(app: FastifyInstance, db: Db): void {
-  /** The newest record of every certificate, for each ship the caller may read. Certificates no longer held are left out. */
+  /** What each ship the caller may read holds now. */
   app.get('/api/v2/forms/ship-certificates', async (request) => {
     const who = request.identity();
     const q = parse(z.object({ vesselId: uuid.optional() }), request.query);
-    return withContext(db, who, async (tx) => {
-      const params: unknown[] = [];
-      const visible = visibleRecordsSql(await loadViewer(tx, who), params);
-      params.push(SHIP_CERTIFICATE, q.vesselId ?? null, NO_LONGER_HELD);
-      const [key, vessel, gone] = [params.length - 2, params.length - 1, params.length].map((n) => `$${n}`);
-      const { rows } = await tx.query(
-        `select * from (
-           select distinct on (r.vessel_id, r."values"->>'certificate', lower(btrim(coalesce(r."values"->>'item', ''))))
-                  r.id, r.reference, r.status, r."values" as v, r.vessel_id, ves.name as vessel_name, ro.name as waiting_role_name
-             from form_records r
-             join form_templates t on t.id = r.template_id
-             join form_template_versions v on v.id = r.template_version_id
-             join vessels ves on ves.id = r.vessel_id
-             left join roles ro on ro.key = r.waiting_role
-            where t.starter_key = ${key} and (${vessel}::uuid is null or r.vessel_id = ${vessel}) and ${visible}
-              and r.status in ('submitted', 'under_review', 'closed')
-            order by r.vessel_id, r."values"->>'certificate', lower(btrim(coalesce(r."values"->>'item', ''))), r.submitted_at desc
-         ) newest where v->>'reason' is distinct from ${gone}
-         order by v->>'expiresOn' nulls last, v->>'certificate'`, params);
-      return {
-        items: rows.map((r) => ({
-          id: r.id, reference: r.reference, vessel: { id: r.vessel_id, name: r.vessel_name },
-          certificate: r.v.certificate, item: r.v.item ?? null, kind: r.v.kind ?? null, number: r.v.number ?? null, issuedBy: r.v.issuedBy ?? null,
-          issuedOn: r.v.issuedOn ?? null, expiresOn: r.v.expiresOn ?? null, surveyFrom: r.v.surveyFrom ?? null, surveyUntil: r.v.surveyUntil ?? null,
-          checked: r.status === 'closed', waitingOn: r.waiting_role_name ?? null,
-        })),
-      };
-    });
+    return withContext(db, who, async (tx) => ({
+      items: (await certificatesHeld(tx, await loadViewer(tx, who), q.vesselId ?? null)).map((r) => ({
+        id: r.id, reference: r.reference, vessel: { id: r.vessel_id, name: r.vessel_name },
+        certificate: r.v.certificate, item: r.v.item ?? null, kind: r.v.kind ?? null, number: r.v.number ?? null, issuedBy: r.v.issuedBy ?? null,
+        issuedOn: r.v.issuedOn ?? null, expiresOn: r.v.expiresOn ?? null, surveyFrom: r.v.surveyFrom ?? null, surveyUntil: r.v.surveyUntil ?? null,
+        checked: r.status === 'closed', waitingOn: r.waiting_role_name ?? null,
+      })),
+    }));
   });
 }

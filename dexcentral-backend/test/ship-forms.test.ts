@@ -443,6 +443,23 @@ describe('ship certificates', () => {
     } finally { o.release(); }
     expect((await act('ts', first.body.id, 'accept')).body.status).toBe('closed');
     expect(await held('ts')).toMatchObject([{ number: 'LL-1', checked: true, waitingOn: null }]);
+
+    // Ends within 90 days: a reminder that only the renewed certificate takes away.
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const waiting = async (who: string) => (await api(who, 'GET', '/api/v2/inbox')).body.waitingForms.filter((x: any) => x.title === 'Ship certificate');
+    const radio = { ...cert, certificate: 'Ship radio licence', number: 'R-1', expiresOn: day(80), surveyUntil: day(20) };
+    const old = (await send('chief-officer', 'ship-certificate', { ...radio, scan: await scan() })).body;
+    // The Master has it once: to review. The reminder follows when that is done.
+    expect((await waiting('master')).filter((x: any) => x.id === old.id)).toMatchObject([{ step: expect.stringMatching(/review/), subject: 'Ship radio licence' }]);
+    await act('master', old.id, 'accept');
+    const reminder = [expect.objectContaining({ id: old.id, subject: 'Ship radio licence', step: 'Survey window closes: renew', dueAt: `${day(20)}T12:00:00.000Z`, overdue: false })];
+    for (const who of ['master', 'chief-officer']) expect(await waiting(who)).toEqual(expect.arrayContaining(reminder));
+    expect(await waiting('chief-engineer')).toEqual([]);
+    const passed = (await send('chief-officer', 'ship-certificate', { ...radio, expiresOn: day(-1), surveyUntil: undefined, scan: await scan() })).body;
+    expect((await waiting('chief-officer')).filter((x: any) => x.subject === 'Ship radio licence')).toMatchObject([{ id: passed.id, step: 'Date passed: renew', overdue: true }]);
+    await send('chief-officer', 'ship-certificate', { ...radio, expiresOn: day(900), surveyUntil: day(400), scan: await scan() });
+    expect((await waiting('chief-officer')).filter((x: any) => x.subject === 'Ship radio licence')).toEqual([]);
+    await send('chief-officer', 'ship-certificate', { ...radio, reason: 'No longer held', remarks: 'Test over' });
     await send('chief-officer', 'ship-certificate', { ...cert, number: 'LL-2', issuedOn: '2026-12-01', expiresOn: '2031-11-30', scan: await scan() });
     const gear = { ...cert, certificate: 'Cargo gear certificate', number: 'CG', expiresOn: '2027-05-01' };
     await send('chief-officer', 'ship-certificate', { ...gear, item: 'Crane 1', scan: await scan() });
@@ -505,5 +522,42 @@ describe('inspections', () => {
     expect(twice.status).toBe(409);
     expect(twice.body.message).toContain(sent.body.reference);
     expect((await send('qhse-manager', 'inspection-record', { ...office, regime: 'CDI' })).status).toBe(200);
+  });
+});
+
+describe('bridge', () => {
+  const refused = async (who: string, key: string, values: object) => { const r = await send(who, key, values); expect(r.status, JSON.stringify(r.body)).toBe(400); return r.body.message; };
+  it('the next officer reads the last equipment check, and a defect needs a finding', async () => {
+    const check = { validFrom: '2026-12-20', items: [{ equipment: 'EPIRB', place: 'Bridge wing', state: 'In order', validUntil: '2028-01-01' }] };
+    const sent = (await send('second-officer', 'equipment-radio', check)).body;
+    expect(sent.waitingOn.roleKey).toBe('master');
+    expect((await open('third-officer', sent.id)).status).toBe(404);
+    await act('master', sent.id, 'accept');
+    expect((await open('third-officer', sent.id)).status).toBe(200);
+    expect((await open('bosun', sent.id)).status).toBe(404);
+    expect(await refused('third-officer', 'equipment-radio', { ...check, items: [{ equipment: 'EPIRB', state: 'Out of order' }] })).toMatch(/EPIRB: write/);
+  });
+  it('compass errors must follow from the bearings, also across north', async () => {
+    const seen = { observedAt: ago(1), position: "33°N 127°E", method: 'Sun or star azimuth', trueBearing: 0.5, gyroBearing: 359.8, gyroError: 0.7 };
+    expect((await send('third-officer', 'compass-error', seen)).body.status).toBe('closed');
+    expect(await refused('third-officer', 'compass-error', { ...seen, gyroError: -0.7 })).toMatch(/is 0.7° by the bearings/);
+    expect((await send('third-officer', 'compass-error', { ...seen, compassBearing: 6, variation: -5.5, deviation: 0 })).status).toBe(200);
+    expect(await refused('third-officer', 'compass-error', { ...seen, compassBearing: 6, variation: 5.5, deviation: 0 })).toMatch(/deviation is -11.0/);
+  });
+  it('charts that are not corrected need an explanation', async () => {
+    const charts = { validFrom: '2026-12-20', noticeWeek: '2026/51', everyEcdis: true, voyageCovered: true, permitUntil: '2027-06-30' };
+    expect((await send('second-officer', 'chart-status', charts)).status).toBe(200);
+    expect(await refused('second-officer', 'chart-status', { ...charts, noticeWeek: 'week 51' })).toMatch(/year and week/);
+    expect(await refused('second-officer', 'chart-status', { ...charts, voyageCovered: false })).toMatch(/missing or expired/);
+    expect(await refused('second-officer', 'chart-status', { ...charts, permitUntil: '2026-12-01' })).toMatch(/missing or expired/);
+  });
+  it('everyone on board reads the weather, and a storm without a warning asks for the danger message', async () => {
+    const weather = { observedAt: ago(1), position: 'At sea', windFrom: 'NE', windSpeed: 18, waves: 1.8, pressure: 1012, visibility: 12 };
+    const { body: { id } } = await send('third-officer', 'weather-observation', weather);
+    expect((await open('bosun', id)).status).toBe(200);
+    expect(await refused('third-officer', 'weather-observation', { ...weather, pressure: 29.9 })).toMatch(/hPa/);
+    const storm = { startedAt: ago(9), endedAt: ago(2), position: 'At sea', windFrom: 'NE', windSpeed: 50, waves: 9, warned: false, actions: 'Hove to', damage: false, inspection: 'Deck and holds, nothing found' };
+    expect(await refused('second-officer', 'heavy-weather', storm)).toMatch(/danger message/);
+    expect((await send('second-officer', 'heavy-weather', { ...storm, dangerMessage: true })).body.waitingOn.roleKey).toBe('master');
   });
 });

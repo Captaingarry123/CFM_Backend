@@ -6,6 +6,7 @@
  * Clients may change these forms, so each check runs only when its fields are there.
  */
 import { badRequest } from '../../shared/errors.js';
+import { BRIDGE_REVIEWED_ASHORE } from './bridge-forms.js';
 import { OPERATIONS_REVIEWED_ASHORE } from './ship-operations-forms.js';
 import { VOYAGE_REPORTS } from './voyage-forms.js';
 
@@ -17,7 +18,7 @@ const NEEDS_VESSEL = ['incident-report', 'incident-report-office', DRILL, INSPEC
 /** Their review passes over a shore position that nobody holds. */
 const PASSES_OVER_VACANT = [
   ...NEEDS_VESSEL, 'safety-circular', 'root-cause-analysis', 'noon-report', 'engine-noon-report', 'stores-requisition',
-  'crew-appraisal', 'certificate-renewal', 'non-conformity-vessel', 'safety-meeting', ...VOYAGE_REPORTS, ...OPERATIONS_REVIEWED_ASHORE,
+  'crew-appraisal', 'certificate-renewal', 'non-conformity-vessel', 'safety-meeting', ...VOYAGE_REPORTS, ...OPERATIONS_REVIEWED_ASHORE, ...BRIDGE_REVIEWED_ASHORE,
   'ship-certificate', 'inspection-on-board',
 ];
 /** When it happened. Only for forms filled in online: a ship's clock may be wrong. */
