@@ -6,8 +6,9 @@
  *   POST  /api/v2/maintenance/equipment             PATCH /equipment/:id
  *   GET   /api/v2/maintenance/equipment/:id/readings
  *   POST  /api/v2/maintenance/readings              POST /equipment/:id/readings/:readingId/void
+ *   GET   /api/v2/maintenance/equipment/:id/daily-readings, POST /daily-readings   temperature, pressure, fuel, oil
  *   GET   /api/v2/maintenance/plans?vesselId        POST /plans, PATCH /plans/:id
- *   GET   /api/v2/maintenance/jobs?vesselId         ?state=open|closed &due= &department= &mine=true &dryDock=true &from= &to=
+ *   GET   /api/v2/maintenance/jobs?vesselId         ?state=open|closed|all &due= &department= &mine=true &dryDock=true &from= &to=
  *                                                 &equipmentId=, or &code= for everything whose code starts with it
  *   GET   /api/v2/maintenance/jobs/:id
  *   POST  /api/v2/maintenance/jobs                  a corrective job
@@ -24,7 +25,7 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { pageQuery, parse, uuid } from '../../shared/validation.js';
 import { assertVesselReadable, DEPARTMENTS, mayCloseJob, planDepartments } from './access.js';
 import { askPostponement, assertJobReadable, cancelJob, closeJob, noteProgress, raiseJob } from './jobs.js';
-import { addEquipment, addPlan, changeEquipment, changePlan, loadEquipment, planRights, reportHours, voidReading } from './plans.js';
+import { addEquipment, addPlan, changeEquipment, changePlan, loadEquipment, planRights, reportDailyReading, reportHours, voidReading } from './plans.js';
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const TODAY = `(now() at time zone 'utc')::date`;
@@ -65,7 +66,7 @@ const toJob = (j: Record<string, any>) => ({
 });
 
 const toPlan = (p: Record<string, any>) => ({
-  id: p.id, equipment: { id: p.equipment_id, code: p.equipment_code, name: p.equipment_name, totalHours: num(p.total_hours) }, task: p.task, procedure: p.procedure,
+  id: p.id, equipment: { id: p.equipment_id, code: p.equipment_code, name: p.equipment_name, totalHours: num(p.total_hours) }, taskCode: p.task_code, task: p.task, procedure: p.procedure,
   everyCount: p.every_count, everyUnit: p.every_unit, everyHours: p.every_hours, department: p.department, roleKey: p.role_key, roleName: p.role_name,
   priority: p.priority, statutory: p.statutory, regulation: p.regulation, estHours: num(p.est_hours), parts: p.parts,
   lastDoneOn: p.last_done_day, lastDoneHours: num(p.last_done_hours), status: p.status,
@@ -82,10 +83,11 @@ const EQUIPMENT = `select e.*, h.read_on, h.read_on::text as read_day, h.counter
 
 const ofVessel = pageQuery.extend({ vesselId: uuid, equipmentId: uuid.optional(), code: z.string().max(30).optional() });
 const jobQuery = ofVessel.extend({
-  state: z.enum(['open', 'closed']).default('open'), due: z.enum(['overdue', 'due', 'postponed', 'scheduled', 'awaiting_verification']).optional(),
+  state: z.enum(['open', 'closed', 'all']).default('open'), due: z.enum(['partial', 'overdue', 'due', 'postponed', 'scheduled', 'awaiting_verification']).optional(),
   department: z.enum(DEPARTMENTS).optional(), mine: z.enum(['true']).optional(), dryDock: z.enum(['true']).optional(), statutory: z.enum(['true']).optional(),
   from: z.string().date().optional(), to: z.string().date().optional(),
 });
+const LISTED = { open: ['open', 'awaiting_verification'], closed: ['done', 'cancelled'], all: ['open', 'awaiting_verification', 'done'] };
 const idParam = z.object({ id: uuid });
 const startsWith = (code?: string) => (code ? `${code.replace(/[\\%_]/g, '\\$&')}%` : null);
 const like = (s?: string) => (s ? `%${s.replace(/[\\%_]/g, '\\$&')}%` : null);
@@ -126,6 +128,13 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
       const totals = await tx.query(
         `select (select count(*)::int from pms_equipment where vessel_id = $1 and status = 'active') as equipment,
                 (select count(*)::int from pms_plans where vessel_id = $1 and status = 'active') as plans`, [vesselId]);
+      const figures = await tx.query(
+        `select count(*) filter (where due_on = ${TODAY})::int as today, count(*) filter (where due_on between ${TODAY} and ${TODAY} + 7)::int as week,
+                count(*) filter (where statutory)::int as compliance, count(*) filter (where due_hours is not null)::int as "runningHours",
+                count(*) filter (where dry_dock)::int as "dryDock", count(*) filter (where state = 'overdue' and priority = 'A')::int as "criticalOverdue"
+           from (${JOBS} where j.vessel_id = $1 and j.status in ('open', 'awaiting_verification')) x`, [vesselId]);
+      const regulations = await tx.query(
+        `select coalesce(regulation, '') as regulation, count(*)::int as jobs from pms_jobs where vessel_id = $1 and status in ('open', 'awaiting_verification') group by 1`, [vesselId]);
       const ranks = await tx.query(`select key, name from roles where department_code = 'VSL' order by level, name`);
       const count = (rows: any[]) => rows.reduce((sum, r) => ({ ...sum, [r.state]: (sum[r.state] ?? 0) + r.n }),
         { overdue: 0, due: 0, postponed: 0, scheduled: 0, awaiting_verification: 0 } as Record<string, number>);
@@ -135,7 +144,7 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
           const last = done.rows.find((r) => r.department === d);
           return { department: d, open: count(open.rows.filter((r) => r.department === d)), done90: last?.done ?? 0, onTime90: last?.on_time ?? 0, corrective90: last?.corrective ?? 0 };
         }),
-        ...totals.rows[0], rights: planRights(who), ranks: ranks.rows,
+        figures: figures.rows[0], regulations: regulations.rows, ...totals.rows[0], rights: planRights(who), ranks: ranks.rows,
       };
     });
   });
@@ -190,6 +199,24 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     return { ok: true };
   });
 
+  app.get(`${base}/equipment/:id/daily-readings`, async (req) => {
+    const who = req.identity();
+    const { id } = parse(idParam, req.params);
+    const q = parse(pageQuery, req.query);
+    return withContext(db, who, async (tx) => {
+      await loadEquipment(tx, who, id);
+      return page(tx, `select r.*, r.id::text as reading_id, r.read_on::text as read_day, u.full_name from pms_daily_readings r join users u on u.id = r.created_by`, 'r.equipment_id = $1',
+        'r.read_on desc, r.id desc', [id], q,
+        (r) => ({ id: r.reading_id, readOn: r.read_day, kind: r.kind, value: num(r.value), unit: r.unit, remarks: r.remarks, by: r.full_name, at: r.created_at.toISOString() }));
+    });
+  });
+  app.post(`${base}/daily-readings`, async (req, reply) => {
+    const who = req.identity();
+    await withContext(db, who, (tx) => reportDailyReading(tx, who, req.body));
+    reply.code(201);
+    return { ok: true };
+  });
+
   const PLANS = `select p.*, p.last_done_on::text as last_done_day, e.code as equipment_code, e.name as equipment_name, h.total_hours, r.name as role_name
     from pms_plans p join pms_equipment e on e.id = p.equipment_id join roles r on r.key = p.role_key ${LATEST}`;
   const onePlan = async (tx: Tx, id: string) => toPlan((await tx.query(`${PLANS} where p.id = $1`, [id])).rows[0]);
@@ -223,15 +250,20 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     const q = parse(jobQuery, req.query);
     return withContext(db, who, async (tx) => {
       await assertVesselReadable(tx, who, q.vesselId);
-      const params = [q.vesselId, q.state === 'open' ? ['open', 'awaiting_verification'] : ['done', 'cancelled'], q.department ?? null, q.mine ? who.roleKey : null,
+      const params = [q.vesselId, LISTED[q.state], q.department ?? null, q.mine ? who.roleKey : null,
         !!q.dryDock, !!q.statutory, q.equipmentId ?? null, like(q.search), q.due ?? null, startsWith(q.code), q.from ?? null, q.to ?? null];
-      const on = q.state === 'open' ? 'j.expected_on' : 'coalesce(j.done_day, j.closed_at::date::text)';
+      const on = { open: 'j.expected_on', closed: 'coalesce(j.done_day, j.closed_at::date::text)', all: `case when j.status = 'open' then j.expected_on else j.done_day end` }[q.state];
       const where = `j.vessel_id = $1 and j.status = any($2) and ($3::text is null or j.department = $3) and ($4::text is null or j.role_key = $4)
         and (not $5::boolean or j.dry_dock) and (not $6::boolean or j.statutory) and ($7::uuid is null or j.equipment_id = $7)
-        and ($8::text is null or j.title ilike $8 or j.ref ilike $8 or j.equipment_name ilike $8 or j.equipment_code ilike $8) and ($9::text is null or j.state = $9)
+        and ($8::text is null or j.title ilike $8 or j.ref ilike $8 or j.equipment_name ilike $8 or j.equipment_code ilike $8) and ($9::text is null or j.state = $9 or ($9 = 'partial' and j.status = 'open' and j.progress_note is not null))
         and ($10::text is null or j.equipment_code like $10) and ($11::text is null or ${on} >= $11) and ($12::text is null or ${on} <= $12)`;
-      const order = q.state === 'closed' ? 'j.closed_at desc, j.id' : `array_position(array['overdue', 'awaiting_verification', 'due', 'postponed', 'scheduled'], j.state), j.expected_on nulls last, j.ref`;
-      return page(tx, `select * from (${JOBS}) j`, where, order, params, q, toJob);
+      const order = q.state === 'closed' ? 'j.closed_at desc, j.id' : `array_position(array['overdue', 'awaiting_verification', 'due', 'postponed', 'scheduled', 'done'], j.state), j.expected_on nulls last, j.ref`;
+      const list = await page(tx, `select * from (${JOBS}) j`, where, order, params, q, toJob);
+      const counts = await tx.query(
+        `select count(*) filter (where state = 'overdue')::int as overdue, count(*) filter (where state in ('overdue', 'due'))::int as open,
+                count(*) filter (where priority = 'A')::int as critical, count(*) filter (where statutory)::int as compliance, count(*) filter (where status = 'done')::int as closed
+           from (select * from (${JOBS}) j where ${where}) x`, params);
+      return { ...list, counts: counts.rows[0] };
     });
   });
   app.get(`${base}/jobs/:id`, async (req) => {

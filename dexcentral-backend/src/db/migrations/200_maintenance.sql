@@ -51,11 +51,27 @@ create table pms_readings (
 );
 create index pms_readings_latest_idx on pms_readings (equipment_id, id desc) where voided_at is null;
 
+-- Daily readings of a machine other than its running hours.
+create table pms_daily_readings (
+  id            bigint generated always as identity primary key,
+  client_id     uuid not null references clients(id),
+  equipment_id  uuid not null references pms_equipment(id),
+  read_on       date not null,
+  kind          text not null check (kind in ('temperature', 'pressure', 'fuel', 'oil')),
+  value         numeric(12,2) not null,
+  unit          text not null check (length(trim(unit)) between 1 and 20),
+  remarks       text,
+  created_at    timestamptz not null default now(),
+  created_by    uuid not null references users(id)
+);
+create index pms_daily_readings_idx on pms_daily_readings (equipment_id, read_on desc, id desc);
+
 create table pms_plans (
   id               uuid primary key default gen_random_uuid(),
   client_id        uuid not null references clients(id),
   vessel_id        uuid not null references vessels(id),
   equipment_id     uuid not null references pms_equipment(id),
+  task_code        text,
   task             text not null check (length(trim(task)) between 3 and 300),
   procedure        text,
   -- By calendar, by running hours, or both: whichever comes first.
@@ -137,7 +153,7 @@ create index pms_jobs_equipment_idx on pms_jobs (equipment_id);
 do $$
 declare t text;
 begin
-  foreach t in array array['pms_equipment', 'pms_readings', 'pms_plans', 'pms_jobs'] loop
+  foreach t in array array['pms_equipment', 'pms_readings', 'pms_daily_readings', 'pms_plans', 'pms_jobs'] loop
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('create policy tenant_isolation on %I using (client_id = app_client_id()) with check (client_id = app_client_id())', t);
@@ -145,4 +161,5 @@ begin
 end $$;
 
 grant select, insert, update on pms_equipment, pms_plans, pms_jobs to dexcentral_app;
+grant select, insert on pms_daily_readings to dexcentral_app;
 grant select, insert, update (voided_at, voided_by, void_reason) on pms_readings to dexcentral_app;

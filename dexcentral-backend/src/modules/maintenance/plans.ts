@@ -143,6 +143,23 @@ export async function reportHours(tx: Tx, who: RequestIdentity, input: unknown):
   await addReading(tx, who, e, b);
 }
 
+/** Temperatures, pressures and consumption. The running hours are reported with reportHours. */
+export async function reportDailyReading(tx: Tx, who: RequestIdentity, input: unknown): Promise<void> {
+  const b = parse(z.object({
+    vesselId: uuid, equipment: equipmentRef, readOn: realDay, kind: z.enum(['temperature', 'pressure', 'fuel', 'oil']),
+    value: z.number().min(-9_999_999).max(9_999_999), unit: z.string().trim().min(1).max(20), remarks: optionalText(500).optional(),
+  }).strict(), input);
+  if (!isAboard(who)) throw forbidden('Readings are taken on board');
+  if (!notInFuture(b.readOn)) throw badRequest('The date of the reading is in the future');
+  await assertVesselReadable(tx, who, b.vesselId);
+  const e = await useEquipment(tx, who, b.vesselId, b.equipment);
+  await tx.query(
+    `insert into pms_daily_readings (client_id, equipment_id, read_on, kind, value, unit, remarks, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [who.clientId, e.id, b.readOn, b.kind, b.value, b.unit, b.remarks ?? null, who.userId]);
+  await recordAudit(tx, who, { entityType: 'pms_equipment', entityId: e.id, entityRef: e.code, action: 'daily_reading',
+    after: { readOn: b.readOn, kind: b.kind, value: b.value, unit: b.unit, remarks: b.remarks } });
+}
+
 /** Only the last reading, because the ones after it were checked against it. */
 export async function voidReading(tx: Tx, who: RequestIdentity, equipmentId: string, readingId: string, input: unknown): Promise<void> {
   const b = parse(z.object({ reason }).strict(), input);
@@ -156,6 +173,7 @@ export async function voidReading(tx: Tx, who: RequestIdentity, equipmentId: str
 
 // --- Plans -------------------------------------------------------------------
 const planFields = z.object({
+  taskCode: optionalText(40),
   task: z.string().trim().min(3).max(300),
   procedure: optionalText(8000),
   everyCount: z.number().int().min(1).max(1000).nullable(),
@@ -173,7 +191,7 @@ const planFields = z.object({
 });
 type PlanFields = z.infer<typeof planFields>;
 
-const newPlan = planFields.partial({ procedure: true, everyCount: true, everyUnit: true, everyHours: true, statutory: true, regulation: true, estHours: true, parts: true, lastDoneHours: true })
+const newPlan = planFields.partial({ taskCode: true, procedure: true, everyCount: true, everyUnit: true, everyHours: true, statutory: true, regulation: true, estHours: true, parts: true, lastDoneHours: true })
   .extend({ vesselId: uuid, equipment: equipmentRef }).strict();
 
 async function checkPlan(tx: Tx, p: PlanFields, equipmentId: string): Promise<void> {
@@ -190,7 +208,7 @@ async function checkPlan(tx: Tx, p: PlanFields, equipmentId: string): Promise<vo
 }
 
 const COLUMNS: Record<keyof PlanFields, string> = {
-  task: 'task', procedure: 'procedure', everyCount: 'every_count', everyUnit: 'every_unit', everyHours: 'every_hours', department: 'department',
+  taskCode: 'task_code', task: 'task', procedure: 'procedure', everyCount: 'every_count', everyUnit: 'every_unit', everyHours: 'every_hours', department: 'department',
   roleKey: 'role_key', priority: 'priority', statutory: 'statutory', regulation: 'regulation', estHours: 'est_hours', parts: 'parts',
   lastDoneOn: 'last_done_on', lastDoneHours: 'last_done_hours',
 };
@@ -201,7 +219,7 @@ export async function addPlan(tx: Tx, who: RequestIdentity, input: unknown): Pro
   assertMayPlan(who, given.department);
   await assertVesselReadable(tx, who, vesselId);
   const e = await useEquipment(tx, who, vesselId, equipment);
-  const p: PlanFields = { ...given, procedure: given.procedure ?? null, everyCount: given.everyCount ?? null, everyUnit: given.everyUnit ?? null,
+  const p: PlanFields = { ...given, taskCode: given.taskCode ?? null, procedure: given.procedure ?? null, everyCount: given.everyCount ?? null, everyUnit: given.everyUnit ?? null,
     everyHours: given.everyHours ?? null, statutory: given.statutory ?? false, regulation: given.regulation ?? null, estHours: given.estHours ?? null,
     parts: given.parts ?? null, lastDoneHours: given.lastDoneHours ?? null };
   await checkPlan(tx, p, e.id);

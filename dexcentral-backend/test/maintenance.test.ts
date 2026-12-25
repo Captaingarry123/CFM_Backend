@@ -184,6 +184,20 @@ describe('running hours', () => {
   });
 });
 
+it('daily readings keep temperature, pressure and consumption, and come from the ship', async () => {
+  const reading = { vesselId: vessel.A, equipment: { code: '613.01', name: 'Generator engine' }, readOn: day(0), kind: 'temperature', value: 320, unit: '°C', remarks: 'Exhaust gas' };
+  const send = (who: string, over = {}) => call(who, 'POST', '/daily-readings', { ...reading, ...over });
+  await ok(await send('Oiler'), 201);
+  await ok(await send('Oiler', { kind: 'oil', value: 5, unit: 'L/day' }), 201);
+  expect((await send('Super')).statusCode).toBe(403);
+  expect((await send('OtherChief')).statusCode).toBe(404);
+  expect((await send('Oiler', { readOn: day(3) })).statusCode).toBe(400);
+  const [machine] = (await ok(await call('Chief', 'GET', `/equipment?vesselId=${vessel.A}&code=613.01`))).items;
+  const list = await ok(await call('Chief', 'GET', `/equipment/${machine.id}/daily-readings`));
+  expect(list.items.map((r: any) => [r.kind, r.value, r.unit])).toEqual([['oil', 5, 'L/day'], ['temperature', 320, '°C']]);
+  expect((await call('OtherChief', 'GET', `/equipment/${machine.id}/daily-readings`)).statusCode).toBe(404);
+});
+
 describe('closing a job', () => {
   it('is for the rank it is given to or a rank above it, on board', async () => {
     const { id } = await newPlan({ task: 'Drain the settling tank' });
@@ -310,6 +324,10 @@ describe('corrective jobs', () => {
 
 it('the summary counts what the lists show', async () => {
   const s = await ok(await call('Third', 'GET', `/summary?vesselId=${vessel.A}`));
+  const all = await ok(await call('Third', 'GET', `/jobs?vesselId=${vessel.A}&state=all`));
+  const closed = s.departments.reduce((n: number, d: any) => n + d.done90, 0);
+  expect(all.counts).toMatchObject({ overdue: s.open.overdue, open: s.open.overdue + s.open.due, closed });
+  expect(s.regulations.reduce((n: number, r: any) => n + r.jobs, 0)).toBe(all.total - closed);
   const jobs = await openJobs('Third');
   for (const state of ['overdue', 'due', 'scheduled', 'postponed', 'awaiting_verification']) {
     expect(s.open[state], state).toBe(jobs.filter((j) => j.state === state).length);
