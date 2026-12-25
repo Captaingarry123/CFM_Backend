@@ -235,8 +235,11 @@ export async function assertWorkflowAuditVisible(tx: Tx, who: RequestIdentity, i
   await loadVisible(tx, who, id);
 }
 
-/** Starts a record: checks the raiser and the data, finds the first owner, and writes the history. Also for modules that start a workflow themselves. */
-export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown, { internal = false } = {}) {
+/**
+ * Starts a record: checks the raiser and the data, finds the first owner, and writes the history.
+ * Also for modules that start a workflow themselves; `documents` are files of their own record, to show here too.
+ */
+export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown, { internal = false, documents = [] as AttachedFile[] } = {}) {
   const body = parse(createSchema, input);
   const def = defOf(body.workflow);
   if (def.internal && !internal) throw forbidden(`A ${def.name} is started from its own screen`);
@@ -284,7 +287,7 @@ export async function raiseRecord(tx: Tx, who: RequestIdentity, input: unknown, 
   await tx.query(
     `insert into workflow_events (client_id, record_id, from_step, to_step, action, by_user, by_role, answers, evidence)
      values ($1, $2, null, $3, 'raise', $4, $5, $6, $7)`,
-    [who.clientId, id, step, who.userId, who.roleKey, data, evidenceJson(files)]);
+    [who.clientId, id, step, who.userId, who.roleKey, data, evidenceJson([...files, ...documents])]);
   await recordAudit(tx, who, { entityType: ENTITY, entityId: id, entityRef: ref, action: 'raise', after: { workflow: def.code, step, owner, data, ...(files.length ? { files } : {}) } });
   return withDetail(tx, who, await loadVisible(tx, who, id));
 }

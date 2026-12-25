@@ -216,6 +216,8 @@ describe('closing a job', () => {
 
     const [item] = (await inboxOf('Chief')).filter((r) => r.data.jobId === job.id);
     expect(item).toMatchObject({ workflow: 'PMV', vesselName: 'MV Alpha' });
+    const shown = await ok(await call('Chief', 'GET', `/api/v2/workflow-records/${item.id}`));
+    expect(shown.history[0].evidence).toEqual([{ fileId: sent.files[0].fileId, name: 'ows.pdf' }]);
     expect((await decide('Third', item.id, 'verify')).statusCode).toBe(403);
     await ok(await decide('Chief', item.id, 'return', 'The 15 ppm alarm was not tested'));
     expect(await jobOf(id)).toMatchObject({ state: 'scheduled', returnedNote: 'The 15 ppm alarm was not tested' });
@@ -313,6 +315,9 @@ it('the summary counts what the lists show', async () => {
     expect(s.open[state], state).toBe(jobs.filter((j) => j.state === state).length);
     expect((await openJobs('Third', `&due=${state}`)).length, state).toBe(s.open[state]);
   }
+  const under601 = await openJobs('Third', '&code=601');
+  expect(under601.map((j) => j.id).sort()).toEqual(jobs.filter((j) => j.equipment.code.startsWith('601')).map((j) => j.id).sort());
+  expect((await openJobs('Third', `&to=${day(30)}`)).filter((j) => j.expectedOn > day(30))).toEqual([]);
   expect((await openJobs('Third', '&mine=true')).every((j) => j.roleKey === 'third-engineer')).toBe(true);
   expect(s.rights).toMatchObject({ aboard: true, planDepartments: [] });
   expect((await ok(await call('Third', 'GET', `/jobs?vesselId=${vessel.A}&state=closed`))).total).toBeGreaterThan(3);

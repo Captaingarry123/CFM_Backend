@@ -7,7 +7,8 @@
  *   GET   /api/v2/maintenance/equipment/:id/readings
  *   POST  /api/v2/maintenance/readings              POST /equipment/:id/readings/:readingId/void
  *   GET   /api/v2/maintenance/plans?vesselId        POST /plans, PATCH /plans/:id
- *   GET   /api/v2/maintenance/jobs?vesselId         ?state=open|closed &due= &department= &mine=true &dryDock=true &equipmentId=
+ *   GET   /api/v2/maintenance/jobs?vesselId         ?state=open|closed &due= &department= &mine=true &dryDock=true &from= &to=
+ *                                                 &equipmentId=, or &code= for everything whose code starts with it
  *   GET   /api/v2/maintenance/jobs/:id
  *   POST  /api/v2/maintenance/jobs                  a corrective job
  *   POST  /api/v2/maintenance/jobs/:id/progress, /close-out, /postponement, /cancel
@@ -79,12 +80,14 @@ const EQUIPMENT = `select e.*, h.read_on, h.read_on::text as read_day, h.counter
     (select count(*)::int from pms_jobs j where j.equipment_id = e.id and j.status in ('open', 'awaiting_verification')) as open_jobs
   from pms_equipment e ${LATEST}`;
 
-const ofVessel = pageQuery.extend({ vesselId: uuid, equipmentId: uuid.optional() });
+const ofVessel = pageQuery.extend({ vesselId: uuid, equipmentId: uuid.optional(), code: z.string().max(30).optional() });
 const jobQuery = ofVessel.extend({
   state: z.enum(['open', 'closed']).default('open'), due: z.enum(['overdue', 'due', 'postponed', 'scheduled', 'awaiting_verification']).optional(),
   department: z.enum(DEPARTMENTS).optional(), mine: z.enum(['true']).optional(), dryDock: z.enum(['true']).optional(), statutory: z.enum(['true']).optional(),
+  from: z.string().date().optional(), to: z.string().date().optional(),
 });
 const idParam = z.object({ id: uuid });
+const startsWith = (code?: string) => (code ? `${code.replace(/[\\%_]/g, '\\$&')}%` : null);
 const like = (s?: string) => (s ? `%${s.replace(/[\\%_]/g, '\\$&')}%` : null);
 
 export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
@@ -142,8 +145,8 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     const q = parse(ofVessel, req.query);
     return withContext(db, who, async (tx) => {
       await assertVesselReadable(tx, who, q.vesselId);
-      return page(tx, EQUIPMENT, `e.vessel_id = $1 and ($2::text is null or e.name ilike $2 or e.code ilike $2) and ($3::uuid is null or e.id = $3)`,
-        'e.code, e.name', [q.vesselId, like(q.search), q.equipmentId ?? null], q, toEquipment);
+      return page(tx, EQUIPMENT, `e.vessel_id = $1 and ($2::text is null or e.name ilike $2 or e.code ilike $2) and ($3::uuid is null or e.id = $3) and ($4::text is null or e.code like $4)`,
+        'e.code, e.name', [q.vesselId, like(q.search), q.equipmentId ?? null, startsWith(q.code)], q, toEquipment);
     });
   });
   const oneEquipment = async (tx: Tx, id: string) => toEquipment((await tx.query(`${EQUIPMENT} where e.id = $1`, [id])).rows[0]);
@@ -196,8 +199,8 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     const q = parse(ofVessel, req.query);
     return withContext(db, who, async (tx) => {
       await assertVesselReadable(tx, who, q.vesselId);
-      return page(tx, PLANS, `p.vessel_id = $1 and p.status = 'active' and ($2::text is null or p.task ilike $2 or e.name ilike $2 or e.code ilike $2) and ($3::uuid is null or p.equipment_id = $3)`,
-        'e.code, e.name, p.task, p.id', [q.vesselId, like(q.search), q.equipmentId ?? null], q, toPlan);
+      return page(tx, PLANS, `p.vessel_id = $1 and p.status = 'active' and ($2::text is null or p.task ilike $2 or e.name ilike $2 or e.code ilike $2) and ($3::uuid is null or p.equipment_id = $3)
+        and ($4::text is null or e.code like $4)`, 'e.code, e.name, p.task, p.id', [q.vesselId, like(q.search), q.equipmentId ?? null, startsWith(q.code)], q, toPlan);
     });
   });
   app.post(`${base}/plans`, async (req, reply) => {
@@ -221,12 +224,14 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     return withContext(db, who, async (tx) => {
       await assertVesselReadable(tx, who, q.vesselId);
       const params = [q.vesselId, q.state === 'open' ? ['open', 'awaiting_verification'] : ['done', 'cancelled'], q.department ?? null, q.mine ? who.roleKey : null,
-        !!q.dryDock, !!q.statutory, q.equipmentId ?? null, like(q.search), q.due ?? null];
+        !!q.dryDock, !!q.statutory, q.equipmentId ?? null, like(q.search), q.due ?? null, startsWith(q.code), q.from ?? null, q.to ?? null];
+      const on = q.state === 'open' ? 'j.expected_on' : 'coalesce(j.done_day, j.closed_at::date::text)';
       const where = `j.vessel_id = $1 and j.status = any($2) and ($3::text is null or j.department = $3) and ($4::text is null or j.role_key = $4)
         and (not $5::boolean or j.dry_dock) and (not $6::boolean or j.statutory) and ($7::uuid is null or j.equipment_id = $7)
-        and ($8::text is null or j.title ilike $8 or j.ref ilike $8 or e.name ilike $8 or e.code ilike $8) and ($9::text is null or ${STATE} = $9)`;
-      const order = q.state === 'closed' ? 'j.closed_at desc, j.id' : `array_position(array['overdue', 'awaiting_verification', 'due', 'postponed', 'scheduled'], ${STATE}), expected_on nulls last, j.ref`;
-      return page(tx, JOBS, where, order, params, q, toJob);
+        and ($8::text is null or j.title ilike $8 or j.ref ilike $8 or j.equipment_name ilike $8 or j.equipment_code ilike $8) and ($9::text is null or j.state = $9)
+        and ($10::text is null or j.equipment_code like $10) and ($11::text is null or ${on} >= $11) and ($12::text is null or ${on} <= $12)`;
+      const order = q.state === 'closed' ? 'j.closed_at desc, j.id' : `array_position(array['overdue', 'awaiting_verification', 'due', 'postponed', 'scheduled'], j.state), j.expected_on nulls last, j.ref`;
+      return page(tx, `select * from (${JOBS}) j`, where, order, params, q, toJob);
     });
   });
   app.get(`${base}/jobs/:id`, async (req) => {

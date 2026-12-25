@@ -155,7 +155,7 @@ export async function closeJob(tx: Tx, who: RequestIdentity, id: string, input: 
   if (!j.statutory && j.priority !== 'A') return finish(tx, who, id, null);
   const verifierRole = await verifierFor(tx, who, j.vessel_id, j.department as Department);
   const record = await raiseRecord(tx, who, { workflow: 'PMV', title: `${j.title}: ${equipmentLabel(j)}`.slice(0, 300), vesselId: j.vessel_id,
-    data: { jobId: id, jobRef: j.ref, equipment: equipmentLabel(j), verifierRole, doneOn: b.doneOn, findings: b.findings, statutory: j.statutory } }, { internal: true });
+    data: { jobId: id, jobRef: j.ref, equipment: equipmentLabel(j), verifierRole, doneOn: b.doneOn, findings: b.findings, statutory: j.statutory } }, { internal: true, documents: files });
   await tx.query('update pms_jobs set verification_id = $2 where id = $1', [id, record.id]);
 }
 
