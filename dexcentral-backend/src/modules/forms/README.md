@@ -95,6 +95,12 @@ newest accepted equipment check, chart correction and publications list is what 
 with the readings, because they come from the maker's manual: the server compares, it does not know them. Readings of a
 watch have no review; a value outside its limits needs a remark.
 
+`living-forms.ts` holds the menu and meals, cabins, inspections of the accommodation, welfare, the documents of the crew
+and the work plan of the day. Who is on board is not a form: `GET /api/v2/crew/on-board` reads the sign-ons of Crewing.
+
+`monthly-reports.ts` holds the monthly reports. A month is reported once. The server counts the drills, incidents, defects
+and permits the ship sent in that month and writes the numbers in the history of the report.
+
 `oil-record-entry` and `log-entry` are copies. Each asks whether the official book on
 board is written, because the book itself needs flag approval to be electronic.
 

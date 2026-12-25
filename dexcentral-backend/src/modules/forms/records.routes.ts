@@ -36,6 +36,8 @@ import { checkRestHours } from './rest-hours.js';
 import { checkBridgeForm } from './bridge-forms.js';
 import { checkEquipment } from './equipment-checks.js';
 import { checkMachineryForm } from './machinery-forms.js';
+import { checkLivingForm } from './living-forms.js';
+import { checkMonthlyReport } from './monthly-reports.js';
 import { checkInspectionForm, checkInspectionNotRepeated, isInspection } from './inspection-forms.js';
 import { reviewRefusal } from './review.js';
 import { isOrder, loadSignatures, signsOrders } from './orders.js';
@@ -283,9 +285,11 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
       checkBridgeForm(rec.template.starterKey, rec.values);
       checkEquipment(rec.template.starterKey, rec.values);
       checkMachineryForm(rec.template.starterKey, rec.values);
+      checkLivingForm(rec.template.starterKey, rec.values);
       checkInspectionForm(rec.template.starterKey, rec.values);
       if (inspection) await checkInspectionNotRepeated(tx, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values });
       const restHours = await checkRestHours(tx, { id, starterKey: rec.template.starterKey, authorId: who.userId, values: rec.values });
+      const month = await checkMonthlyReport(tx, { id, vesselId: rec.vessel?.id ?? null, starterKey: rec.template.starterKey, values: rec.values });
       const notRepeated = isIncident
         ? await checkNotRepeated(tx, viewer, { id, vesselId: rec.vessel!.id, starterKey: rec.template.starterKey!, values: rec.values }, body.differentFrom)
         : null;
@@ -313,7 +317,7 @@ export function registerFormRecordRoutes(app: FastifyInstance, db: Db): void {
           [id, reference, step, rec.reviewChain[step], who.deviceTime],
         );
       }
-      await addEvent(tx, who, id, 'submitted', { comment: [body.comment, notRepeated, restHours].filter(Boolean).join('\n') || null });
+      await addEvent(tx, who, id, 'submitted', { comment: [body.comment, notRepeated, restHours, month].filter(Boolean).join('\n') || null });
       await noteSkipped(tx, who, id, skipped);
       if (step === -1) {
         await addEvent(tx, who, id, 'closed', { comment: 'No review needed for this form' });

@@ -4,6 +4,7 @@
  *   POST /api/v2/crew/:id/sign-on    { vesselId, contractId, signedOnAt, port? }
  *   POST /api/v2/crew/:id/sign-off   { signedOffAt, port?, reason }
  *   GET  /api/v2/crew/:id/service    the person's sign-on history
+ *   GET  /api/v2/crew/on-board       who is on board now, for the ship's heads of department and Crewing
  *
  * Why it matters beyond Crewing: a shipboard login sees only the vessel its holder
  * is on board now (app_visible_vessel_ids in 006), so vessel portals and their Live
@@ -27,6 +28,9 @@ import { isoDateTime, parse, reason, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
 
 const WRITERS = new Set(['crewing-officer', 'crew-supt', 'crewing-manager']);
+
+/** On board, the crew list is for those who lead a department. It has no wages. */
+const READS_CREW_LIST = ['master', 'chief-officer', 'chief-engineer', 'second-engineer'];
 
 function requireWriter(who: RequestIdentity) {
   if (!WRITERS.has(who.roleKey)) throw forbidden('Only HR & Crewing staff can sign crew on or off');
@@ -90,6 +94,26 @@ export function registerCrewServiceRoutes(app: FastifyInstance, db: Db): void {
       const after = toService((await tx.query(`${SELECT} where s.id = $1`, [before.id])).rows[0]);
       await recordAudit(tx, who, { entityType: 'crew_member', entityId: id, action: 'sign-off', reason: body.reason, before: toService(before), after });
       return after;
+    });
+  });
+
+  app.get('/api/v2/crew/on-board', async (req) => {
+    const who = req.identity();
+    if (who.departmentCode !== 'CRW' && !who.isClientAdmin && !who.readsAllDepartments && !READS_CREW_LIST.includes(who.roleKey)) throw forbidden();
+    return withContext(db, who, async (tx) => {
+      const { rows } = await tx.query(
+        `select c.id, c.full_name as "fullName", c.nationality, d.rank_code as rank, coalesce(rl.name, d.rank_code) as "rankName",
+                v.id as "vesselId", v.name as "vesselName", s.signed_on_at as "signedOnAt", s.sign_on_port as "signOnPort", d.ref as "contractRef",
+                to_char(s.signed_on_at + make_interval(months => d.duration_months), 'YYYY-MM-DD') as "contractEndsOn"
+           from crew_service s
+           join crew_members c on c.id = s.crew_id
+           join vessels v on v.id = s.vessel_id
+           join contract_documents d on d.id = s.contract_id
+           left join roles rl on rl.key = d.rank_code
+          where s.signed_on_at <= now() and (s.signed_off_at is null or s.signed_off_at > now())
+            and ($1::uuid[] is null or s.vessel_id = any($1::uuid[]))
+          order by v.name, rl.level nulls last, "rankName", c.full_name`, [await visibleVesselIds(tx, who)]);
+      return { items: rows.map((r) => ({ ...r, signedOnAt: r.signedOnAt.toISOString() })) };
     });
   });
 

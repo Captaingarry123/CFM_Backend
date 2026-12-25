@@ -615,3 +615,73 @@ describe('machinery and electrical', () => {
     }
   });
 });
+
+describe('life on board and monthly reports', () => {
+  const refused = async (who: string, key: string, values: object, status = 400) => { const r = await send(who, key, values); expect(r.status, JSON.stringify(r.body)).toBe(status); return r.body.message; };
+  const day = { date: '2026-12-21', breakfast: 'Eggs', lunch: 'Fish and rice', dinner: 'Chicken curry' };
+  it('everyone reads the menu after the Master accepted it, and it covers one week', async () => {
+    const menu = { validFrom: '2026-12-21', persons: 22, days: [day, { ...day, date: '2026-12-27' }] };
+    const sent = (await send('cook-steward', 'weekly-menu', menu)).body;
+    expect(sent.waitingOn.roleKey).toBe('master');
+    expect((await open('welder', sent.id)).status).toBe(404);
+    expect((await act('master', sent.id, 'accept')).status).toBe(200);
+    expect((await open('welder', sent.id)).status).toBe(200);
+    expect(await refused('cook-steward', 'weekly-menu', { ...menu, days: [{ ...day, date: '2026-12-28' }] })).toMatch(/not in the 7 days/);
+    expect(await refused('cook-steward', 'weekly-menu', { ...menu, days: [day, day] })).toMatch(/twice/);
+    const lunch = { meal: 'Lunch', served: 21 };
+    expect((await send('cook-steward', 'meal-log', { date: '2026-12-21', meals: [lunch] })).body.status).toBe('closed');
+    expect(await refused('cook-steward', 'meal-log', { date: '2026-12-21', meals: [lunch, lunch] })).toMatch(/Lunch is there twice/);
+  });
+  it('a work plan is posted at once, and nobody has two cabins', async () => {
+    const plan = (await send('bosun', 'work-plan-deck', { validFrom: '2026-12-21', jobs: [{ who: 'AB 1', job: 'Chip hatch 2' }] })).body;
+    expect(plan.status).toBe('closed');
+    expect((await open('welder', plan.id)).status).toBe(200);
+    expect(await refused('second-engineer', 'work-plan-engine', { validFrom: '2026-12-21', jobs: [{ who: 'Oiler' }] })).toMatch(/Line 1/);
+    const cabin = { cabin: '301', name: 'J. Park', state: 'In order' };
+    const sent = (await send('chief-officer', 'cabin-list', { validFrom: '2026-12-21', cabins: [cabin, { cabin: '302' }] })).body;
+    expect((await act('master', sent.id, 'accept')).status).toBe(200);
+    expect((await open('second-officer', sent.id)).status).toBe(200);
+    expect((await open('bosun', sent.id)).status).toBe(404);
+    expect(await refused('chief-officer', 'cabin-list', { validFrom: '2026-12-21', cabins: [cabin, { cabin: '303', name: 'j.  park' }] })).toMatch(/two cabins/);
+  });
+  it('the welfare fund must add up, and a welfare request stays between its author and the Master', async () => {
+    const fund = { validFrom: '2026-12-21', currency: 'USD', opening: 100.1, movements: [{ date: '2026-12-20', what: 'Barbecue', out: 40.3 }], closing: 59.8 };
+    expect((await send('chief-officer', 'welfare-fund', fund)).status).toBe(200);
+    expect(await refused('chief-officer', 'welfare-fund', { ...fund, closing: 60 })).toMatch(/balance of 59.80/);
+    const asked = (await send('welder', 'welfare-request', { subject: 'Call home', details: 'Family matter' })).body;
+    expect((await open('master', asked.id)).status).toBe(200);
+    for (const who of ['chief-officer', 'chief-engineer', 'bosun']) expect((await open(who, asked.id)).status, who).toBe(404);
+  });
+  it('an expired document and a poor inspection need an action, and Crewing reads the documents', async () => {
+    const list = (line: object) => ({ validFrom: '2026-12-21', documents: [{ name: 'J. Park', document: 'Medical certificate', ...line }] });
+    expect(await refused('chief-officer', 'crew-documents', list({ expiresOn: '2026-12-01' }))).toMatch(/has expired/);
+    const sent = (await send('chief-officer', 'crew-documents', list({ expiresOn: '2027-12-01' }))).body;
+    expect((await act('master', sent.id, 'accept')).body.waitingOn.roleKey).toBe('crewing-officer');
+    const checks = Object.fromEntries(tpl['accommodation-inspection'].version.fields.find((x: any) => x.key === 'checks').options.map((o: string) => [o, 'no']));
+    expect(await refused('chief-officer', 'accommodation-inspection', { date: '2026-12-21', inspectors: 'Chief Officer', checks })).toMatch(/what was found/);
+  });
+  it('a monthly report is sent once, after the month, and counts the records of the ship', async () => {
+    const report = { voyages: 'Rotterdam to Santos', seaDays: 20, portDays: 10, safety: 'No accidents', technical: 'Good', people: 'Two joined' };
+    const now = new Date();
+    const end = (back: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1 - back, 0)).toISOString().slice(0, 10);
+    const old = (await send('second-engineer', 'permit-general', permit())).body;
+    const o = await env.owner.connect();
+    try {
+      await o.query('begin');
+      await o.query(`select set_config('app.client_id', $1, true)`, [clientId]);
+      expect((await o.query('update form_records set submitted_at = $2 where id = $1', [old.id, `${end(1)}T12:00:00Z`])).rowCount).toBe(1);
+      await o.query('commit');
+    } finally { o.release(); }
+    const sent = (await send('master', 'monthly-report-master', { ...report, periodTo: end(1) })).body;
+    expect(sent.waitingOn.roleKey).toBe('ops-manager');
+    expect(JSON.stringify((await open('master', sent.id)).body.history)).toMatch(new RegExp(`in this month: ${tpl['permit-general'].title}.*: 1`));
+    expect(await refused('master', 'monthly-report-master', { ...report, periodTo: end(1) }, 409)).toMatch(/already reported/);
+    expect(await refused('master', 'monthly-report-master', { ...report, periodTo: '2026-10-30' })).toMatch(/last day/);
+    expect(await refused('master', 'monthly-report-master', { ...report, periodTo: end(0) })).toMatch(/not over/);
+    expect(await refused('master', 'monthly-report-master', { ...report, periodTo: end(2), seaDays: 25 })).toMatch(/more than/);
+    const fuel = { kind: 'VLSFO', unit: 't', before: 500, received: 200, used: 300, left: 400 };
+    const engine = { periodTo: end(1), consumed: [fuel], work: 'Purifier overhauled', condition: 'Good' };
+    expect(await refused('second-engineer', 'monthly-report-engine', { ...engine, consumed: [{ ...fuel, left: 350 }] })).toMatch(/leave 400.0 t/);
+    expect((await send('second-engineer', 'monthly-report-engine', engine)).body.waitingOn.roleKey).toBe('chief-engineer');
+  });
+});

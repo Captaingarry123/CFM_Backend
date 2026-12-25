@@ -18,7 +18,8 @@
  * cargo forms in voyage-forms.ts, the Master's orders in orders.ts, stability, mooring and bunkers in
  * ship-operations-forms.ts, its certificates in ship-certificates.ts, its stores in stock-counts.ts, inspections
  * on board in inspection-forms.ts, charts and weather in bridge-forms.ts, equipment and calibration
- * lists in equipment-checks.ts, readings, tests and daily reports in machinery-forms.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
+ * lists in equipment-checks.ts, readings, tests and daily reports in machinery-forms.ts, meals, cabins, welfare and
+ * work plans in living-forms.ts, monthly reports in monthly-reports.ts, the technical office's in starter-technical-forms.ts. The rest of the plan's list
  * follows once Ganesh confirms it.
  */
 import { CLEAN, DETAINED, DRILL, INSPECTION, REGIMES } from './office-forms.js';
@@ -26,6 +27,8 @@ import { ALL_RANKS, f, GARBAGE_CATEGORIES, OFFICERS, req, type StarterForm } fro
 import { BRIDGE_FORMS } from './bridge-forms.js';
 import { EQUIPMENT_FORMS } from './equipment-checks.js';
 import { MACHINERY_FORMS } from './machinery-forms.js';
+import { LIVING_FORMS } from './living-forms.js';
+import { MONTHLY_FORMS } from './monthly-reports.js';
 import { INSPECTION_FORMS } from './inspection-forms.js';
 import { ORDER_FORMS } from './orders.js';
 import { OPERATIONS_FORMS } from './ship-operations-forms.js';
@@ -374,6 +377,6 @@ export const STARTER_LIBRARY: StarterForm[] = [
   ...INSPECTION_FORMS,
   ...BRIDGE_FORMS,
   ...EQUIPMENT_FORMS,
-  ...MACHINERY_FORMS,
+  ...MACHINERY_FORMS, ...LIVING_FORMS, ...MONTHLY_FORMS,
   ...TECHNICAL_FORMS,
 ];

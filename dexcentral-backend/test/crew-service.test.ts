@@ -101,6 +101,17 @@ describe('sign-on links crew to their ship', () => {
     expect(names).not.toContain('MV Bravo');
   });
 
+  it('the crew list shows who is on board, for heads of department and Crewing, without wages', async () => {
+    const list = await call('MasterA', 'GET', '/api/v2/crew/on-board');
+    expect(list.statusCode, list.body).toBe(200);
+    expect(list.json().items).toHaveLength(1);
+    expect(list.json().items[0]).toMatchObject({ fullName: 'MasterA Crew', rank: 'master', rankName: 'Master', vesselName: 'MV Alpha', signOnPort: 'Singapore' });
+    expect(list.json().items[0].contractEndsOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(list.body).not.toMatch(/wage|9000/);
+    expect((await call('Maria', 'GET', '/api/v2/crew/on-board')).json().items).toHaveLength(2);
+    expect((await call('u-welder', 'GET', '/api/v2/crew/on-board')).statusCode).toBe(403);
+  });
+
   it('role-owned steps on a vessel reach only the people responsible for that vessel', async () => {
     await user('SuptA', 'tech-superintendent');
     await user('SuptB', 'tech-superintendent');
