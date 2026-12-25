@@ -1,7 +1,7 @@
 /** The supplier list: one entry for each company, screened by Risk & Compliance, never blocked or cleared by Purchasing. */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { countryName, isLike, nameKey } from '../src/modules/suppliers/names.js';
-import { ago, as, login, PASSWORD, seedClient, startTestApp, type TestEnv } from './helpers.js';
+import { ago, as, evidenceFrom, login, PASSWORD, seedClient, startTestApp, type TestEnv } from './helpers.js';
 
 describe('supplier names', () => {
   it('capitals, accents, punctuation and the legal form do not count', () => {
@@ -32,7 +32,8 @@ describe('supplier list', () => {
     env.app.inject({ method, url: `/api/v2${url}`, headers: as(who === 'admin' ? admin : tok[who]!), payload: payload as any });
   const add = (who: string, name: string, extra = {}) => call(who, 'POST', '/suppliers', { name, country: 'NO', ...extra });
   const added = async (name: string, extra = {}) => { const r = await add('Vera', name, extra); expect(r.statusCode, r.body).toBe(201); return r.json(); };
-  const act = (who: string, id: string, action: string, values?: object, note?: string) => call(who, 'POST', `/workflow-records/${id}/actions`, { action, values, note });
+  const act = async (who: string, id: string, action: string, values?: object, note?: string) =>
+    call(who, 'POST', `/workflow-records/${id}/actions`, { action, values, note, evidence: values && 'listsChecked' in values ? await evidenceFrom(env.app, tok[who]!) : [] });
   const find = async (search: string) => (await call('Vera', 'GET', `/suppliers?search=${encodeURIComponent(search)}`)).json().items;
   const screening = async (ref: string) => (await call('Cody', 'GET', '/workflow-records?workflow=SCR&pageSize=200')).json().items.find((r: any) => r.ref === ref);
   const checked = { listsChecked: ['OFAC', 'EU'] };

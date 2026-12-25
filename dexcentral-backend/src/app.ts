@@ -31,6 +31,8 @@ import { registerCrewServiceRoutes } from './modules/crew/service.routes.js';
 import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
 import { registerFormTemplateRoutes } from './modules/forms/templates.routes.js';
 import { registerFormRecordRoutes } from './modules/forms/records.routes.js';
+import { registerFileRoutes } from './modules/files/files.routes.js';
+import type { FileStore } from './modules/files/store.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -57,6 +59,8 @@ export interface AppOptions {
   corsOrigins?: string[];
   /** See TRUST_PROXY_HOPS in config.ts. Default 1. */
   trustProxyHops?: number;
+  /** Where uploaded files are kept. Without it, uploading is refused and everything else works. */
+  files?: FileStore;
 }
 
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -84,7 +88,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   await app.register(cors, {
     origin: opts.corsOrigins?.length ? opts.corsOrigins : false,
     exposedHeaders: ['x-request-id'],
-    allowedHeaders: ['authorization', 'content-type', 'x-request-id'],
+    allowedHeaders: ['authorization', 'content-type', 'x-request-id', 'x-file-name'],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
   });
   const auth = new AuthService(opts.db, opts.auth);
@@ -111,7 +115,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     reply.header('x-request-id', req.id);
   });
 
-  app.addHook('preHandler', async (req) => {
+  // Before the body is read, so that only signed-in people can send large files.
+  app.addHook('preParsing', async (req) => {
     if (req.routeOptions.config?.public) return;
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) throw unauthorized();
@@ -151,6 +156,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerCrewServiceRoutes(app, opts.db);
   registerFormTemplateRoutes(app, opts.db);
   registerFormRecordRoutes(app, opts.db);
+  registerFileRoutes(app, opts.db, opts.files);
 
   return app;
 }

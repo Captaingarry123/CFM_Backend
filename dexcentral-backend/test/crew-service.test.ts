@@ -121,7 +121,7 @@ describe('sign-on links crew to their ship', () => {
     expect(await titles('SuptB')).toEqual(['Davits on Bravo', 'Fleet davit circular']);
     expect((await call('SuptA', 'GET', `/api/v2/workflow-records/${rb.json().id}`)).statusCode).toBe(404);
     const act = await call('SuptA', 'POST', `/api/v2/workflow-records/${rb.json().id}/actions`, {
-      action: 'implemented', values: { result: 'implemented', workDone: 'Done' }, evidence: [{ name: 'photo.jpg' }] });
+      action: 'implemented', values: { result: 'implemented', workDone: 'Done' } });
     expect([403, 404]).toContain(act.statusCode);
   });
 

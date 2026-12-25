@@ -225,11 +225,11 @@ export const WORKFLOWS: Record<string, WorkflowDef> = {
         label: 'Screen party', owner: () => R3, due: { days: 2 },
         actions: {
           clear: {
-            label: 'Clear', to: 'done', outcome: 'clear',
+            label: 'Clear', to: 'done', outcome: 'clear', needsEvidence: true,
             values: z.object({ listsChecked: z.array(z.string().max(60)).min(1).max(20), nextScreening: day }),
           },
           possible_match: {
-            label: 'Possible or true match', to: 'decide',
+            label: 'Possible or true match', to: 'decide', needsEvidence: true,
             values: z.object({ listsChecked: z.array(z.string().max(60)).min(1).max(20), matchDetails: text(4000) }),
           },
         },
@@ -456,7 +456,7 @@ export function decideStep(def: WorkflowDef, step: string, action: string, c: Ct
   const a = s.actions[action];
   if (!a || (a.when && !a.when(c))) return { ok: false, status: 409, message: `"${action}" is not possible at step "${s.label}"` };
   if (a.needsNote && !(input.note && input.note.trim().length >= 5)) return { ok: false, status: 400, message: 'Please add a note (at least 5 characters)' };
-  if (a.needsEvidence && !(input.evidence && input.evidence.length > 0)) return { ok: false, status: 400, message: 'Evidence is required for this step' };
+  if (a.needsEvidence && !(input.evidence && input.evidence.length > 0)) return { ok: false, status: 400, message: 'Upload the document for this step' };
   let answers: Record<string, unknown> = {};
   if (a.values) {
     const r = a.values.strict().safeParse(input.values ?? {});
