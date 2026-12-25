@@ -136,6 +136,42 @@ resource "aws_wafv2_web_acl" "api" {
         managed_rule_group_statement {
           vendor_name = "AWS"
           name        = rule.key
+
+          # SizeRestrictions_BODY blocks every body over 8 KB, which would stop file
+          # uploads and large forms. The API sets its own size limits per route.
+          dynamic "rule_action_override" {
+            for_each = rule.key == "AWSManagedRulesCommonRuleSet" ? ["SizeRestrictions_BODY"] : []
+            content {
+              name = rule_action_override.value
+              action_to_use {
+                count {}
+              }
+            }
+          }
+
+          # File bytes are not text: body rules for scripts and SQL would match random
+          # bytes in a scan or photo. Uploads skip only those two groups; the API checks
+          # each file's type, size and content, and GuardDuty scans it (data.tf).
+          dynamic "scope_down_statement" {
+            for_each = contains(["AWSManagedRulesCommonRuleSet", "AWSManagedRulesSQLiRuleSet"], rule.key) ? [1] : []
+            content {
+              not_statement {
+                statement {
+                  byte_match_statement {
+                    search_string         = local.upload_path
+                    positional_constraint = "STARTS_WITH"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
       visibility_config {
@@ -250,8 +286,9 @@ resource "aws_iam_role_policy" "api_task" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:GetObjectVersion"] # no delete: documents are kept
+        Effect = "Allow"
+        # No delete: documents are kept. Tagging is read to serve only files GuardDuty has passed.
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:GetObjectVersion", "s3:GetObjectTagging", "s3:GetObjectVersionTagging"]
         Resource = "${aws_s3_bucket.documents.arn}/*"
       },
       {
@@ -264,6 +301,9 @@ resource "aws_iam_role_policy" "api_task" {
 }
 
 locals {
+  # File upload routes (the API's /api/v2/files). See the firewall rules above.
+  upload_path = "/api/v2/files"
+
   api_environment = [
     { name = "PORT", value = "4000" },
     { name = "LOG_LEVEL", value = "info" },

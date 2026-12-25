@@ -198,3 +198,79 @@ resource "aws_s3_bucket_policy" "documents" {
     }]
   })
 }
+
+# ------------------------------------------------------------ Malware scan of uploads
+# GuardDuty Malware Protection for S3 scans every new object in the documents
+# bucket and tags it GuardDutyMalwareScanStatus = NO_THREATS_FOUND, THREATS_FOUND,
+# UNSUPPORTED, ACCESS_DENIED or FAILED. The API serves a file only once it is
+# tagged NO_THREATS_FOUND; until then the file shows as "being checked".
+# Nothing is deleted: a file with a threat stays locked and is reported to the
+# client admin, because documents are evidence.
+resource "aws_iam_role" "malware_scan" {
+  name = "${local.name}-malware-scan"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "malware-protection-plan.guardduty.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "malware_scan" {
+  role = aws_iam_role.malware_scan.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "ManageScanEvents"
+        Effect    = "Allow"
+        Action    = ["events:PutRule", "events:DeleteRule", "events:PutTargets", "events:RemoveTargets", "events:DescribeRule", "events:ListTargetsByRule"]
+        Resource  = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:rule/DO-NOT-DELETE-AmazonGuardDutyMalwareProtectionS3*"
+        Condition = { StringLike = { "events:ManagedBy" = "malware-protection-plan.guardduty.amazonaws.com" } }
+      },
+      {
+        Sid      = "BucketNotifications"
+        Effect   = "Allow"
+        Action   = ["s3:PutBucketNotification", "s3:GetBucketNotification", "s3:ListBucket", "s3:GetBucketLocation"]
+        Resource = aws_s3_bucket.documents.arn
+      },
+      {
+        Sid      = "ValidationObject"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = "${aws_s3_bucket.documents.arn}/malware-protection-resource-validation-object"
+      },
+      {
+        Sid      = "ScanAndTag"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectTagging", "s3:GetObjectVersionTagging", "s3:PutObjectTagging", "s3:PutObjectVersionTagging"]
+        Resource = "${aws_s3_bucket.documents.arn}/*"
+      },
+      {
+        Sid       = "DecryptForScan"
+        Effect    = "Allow"
+        Action    = ["kms:GenerateDataKey", "kms:Decrypt"]
+        Resource  = aws_kms_key.data.arn
+        Condition = { StringLike = { "kms:ViaService" = "s3.*.amazonaws.com" } }
+      },
+    ]
+  })
+}
+
+resource "aws_guardduty_malware_protection_plan" "documents" {
+  role = aws_iam_role.malware_scan.arn
+  protected_resource {
+    s3_bucket {
+      bucket_name = aws_s3_bucket.documents.id
+    }
+  }
+  actions {
+    tagging {
+      status = "ENABLED"
+    }
+  }
+  tags       = local.tags
+  depends_on = [aws_iam_role_policy.malware_scan]
+}
