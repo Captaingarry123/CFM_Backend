@@ -1,7 +1,10 @@
 /** Planned maintenance: plans open jobs, closing opens the next one, and nobody eases or verifies their own work. */
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { policy } from '../src/modules/maintenance/policy.js';
 import { ago, as, evidenceFrom, login, PASSWORD, randomCode, randomImo, seedClient, startTestApp, type TestEnv } from './helpers.js';
 
+// The stricter rules are tested switched on; the last block tests the PMS as it is without them.
+Object.assign(policy, { secondPersonVerifies: true, deferralNeedsApproval: true, nameFromLogin: true });
 let env: TestEnv;
 let admin: string;
 const tok: Record<string, string> = {};
@@ -351,4 +354,63 @@ it('equipment with open work is not taken out of use, and critical equipment onl
   expect((await call('Super', 'PATCH', `/equipment/${e.id}`, { status: 'retired', reason: 'Removed in dry dock' })).statusCode).toBe(409);
   await ok(await call('Super', 'PATCH', `/plans/${p.id}`, { status: 'retired', reason: 'Removed in dry dock' }));
   expect(await ok(await call('Super', 'PATCH', `/equipment/${e.id}`, { status: 'retired', reason: 'Removed in dry dock' }))).toMatchObject({ status: 'retired', maker: 'Volvo' });
+});
+
+describe('the dry dock, the ship and its orders', () => {
+  it('jobs in the pool get a lane, and overlaps are moved apart', async () => {
+    const dock = (who: string, body: unknown) => call(who, 'PATCH', `/ship?vesselId=${vessel.A}`, body);
+    const project = { project: 'DD 2028', startOn: day(700), days: 18, currency: 'EUR' };
+    expect((await dock('Oiler', { dock: project })).statusCode).toBe(403);
+    expect((await dock('OtherChief', { dock: project })).statusCode).toBe(404);
+    await ok(await dock('Chief', { dock: project }));
+    expect(await ok(await dock('Master', { particulars: { callSign: 'LNXA7' } }))).toMatchObject({ dock: { project: 'DD 2028', startOn: day(700) }, currency: 'EUR', particulars: { callSign: 'LNXA7' } });
+
+    const raise = async (title: string) => ok(await call('Chief', 'POST', '/jobs', { vesselId: vessel.A, equipment: { code: '603.01', name: 'Tailshaft' }, title, department: 'engine',
+      roleKey: 'second-engineer', priority: 'B', dueOn: day(700), dryDock: true }), 201);
+    const [a, b] = [await raise('Tailshaft survey'), await raise('Propeller polish')];
+    const scope = (who: string, id: string, start: number) => call(who, 'PATCH', `/dry-dock/${id}`, { lane: 'Dock floor', start, days: 5, cost: 95000, status: 'Quoted' });
+    expect((await scope('Third', a.id, 2)).statusCode).toBe(403);
+    await ok(await scope('Chief', a.id, 2));
+    await ok(await scope('Chief', b.id, 4));
+    const { items } = await ok(await call('Chief', 'POST', '/dry-dock/sequence', { vesselId: vessel.A }));
+    const start = (id: string) => items.find((i: any) => i.id === id);
+    expect(start(a.id)).toMatchObject({ kind: 'dwo', start: 2, cost: 95000, status: 'Quoted' });
+    expect(start(b.id).start).toBe(7);
+    expect((await call('OtherChief', 'GET', `/dry-dock?vesselId=${vessel.A}`)).statusCode).toBe(404);
+  });
+
+  it('orders are for requisitions only, and for Technical', async () => {
+    expect(await ok(await call('Chief', 'GET', `/purchases?vesselId=${vessel.A}`))).toEqual({ items: [] });
+    const body = { amount: 10, poNumber: null, vendor: null, eta: null, status: null };
+    const unknown = '00000000-0000-4000-8000-000000000000';
+    expect((await call('Chief', 'PUT', `/purchases/${unknown}`, body)).statusCode).toBe(403);
+    expect((await call('Super', 'PUT', `/purchases/${unknown}`, body)).statusCode).toBe(404);
+  });
+});
+
+describe('as the screens always worked, before the stricter rules are chosen', () => {
+  beforeAll(() => Object.assign(policy, { secondPersonVerifies: false, deferralNeedsApproval: false, nameFromLogin: false }));
+  const crew = { crewName: 'J. Halvorsen', crewNo: 'SEA-4471', confirmed: true };
+  const start = async (task: string) => jobOf((await newPlan({ task, priority: 'A' })).id);
+  const close = (id: string, over = {}) => call('Third', 'POST', `/jobs/${id}/close-out`, closing({ ...crew, ...over }));
+
+  it('the typed name and the tick box close the job, and the login is kept with it', async () => {
+    const job = await start('Closed with a typed name');
+    expect((await close(job.id, { crewName: '' })).statusCode).toBe(400);
+    expect((await close(job.id, { confirmed: false })).statusCode).toBe(400);
+    expect(await ok(await close(job.id))).toMatchObject({ state: 'done', done: { crewName: 'J. Halvorsen', crewNo: 'SEA-4471', by: 'Third', verifiedBy: null } });
+  });
+
+  it('a partial close stays open, and a deferral moves the job to the dry dock', async () => {
+    const job = await start('Partly done');
+    await ok(await close(job.id, { disposition: 'partial', findings: 'Waiting for the seal' }));
+    expect(await openJobs('Chief', '&due=partial')).toEqual(expect.arrayContaining([expect.objectContaining({ id: job.id, progressNote: 'Waiting for the seal' })]));
+    expect(await ok(await close(job.id, { disposition: 'defer' }))).toMatchObject({ state: 'postponed', dueOn: day(700), dryDock: true });
+  });
+
+  it('a corrective job with a severity gets a defect number', async () => {
+    const job = await ok(await call('Oiler', 'POST', '/jobs', { vesselId: vessel.A, equipment: { code: '803.02', name: 'Bilge pump 2' }, title: 'Seal leaks again', department: 'engine',
+      roleKey: 'third-engineer', priority: 'C', severity: 'low', dueOn: day(0) }), 201);
+    expect(job).toMatchObject({ severity: 'low', defectNo: expect.stringMatching(/-PDF-/) });
+  });
 });

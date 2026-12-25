@@ -122,6 +122,17 @@ create table pms_jobs (
   defect_ref        text,
   requisition_ref   text,
   progress_note     text,
+  severity          text check (severity in ('critical', 'high', 'medium', 'low')),   -- of a corrective job
+  defect_no         text,
+  -- As typed at close-out. done_by is the login that sent it.
+  crew_name         text,
+  crew_no           text,
+  -- Its place in the dry dock project: the lane, the day it starts and how long it takes.
+  dock_lane         text,
+  dock_start        int check (dock_start between 1 and 400),
+  dock_days         int check (dock_days between 1 and 400),
+  dock_cost         numeric(14,2) check (dock_cost >= 0),
+  dock_status       text not null default 'Scoped' check (dock_status in ('Scoped', 'Quoted', 'Approved')),
   returned_note     text,
   postponed_at      timestamptz,
   postponement_id   uuid references workflow_records(id),   -- the last request, open or decided
@@ -150,16 +161,44 @@ create index pms_jobs_open_idx on pms_jobs (client_id, vessel_id) where status i
 create index pms_jobs_closed_idx on pms_jobs (client_id, vessel_id, closed_at desc) where status in ('done', 'cancelled');
 create index pms_jobs_equipment_idx on pms_jobs (equipment_id);
 
+-- What the PMS shows of the ship itself: particulars, class, and the next dry dock.
+create table pms_ship (
+  vessel_id      uuid primary key references vessels(id),
+  client_id      uuid not null references clients(id),
+  particulars    jsonb not null default '{}',
+  dock_project   text,
+  dock_start_on  date,
+  dock_days      int check (dock_days between 1 and 400),
+  currency       text not null default 'USD' check (currency ~ '^[A-Z]{3}$'),
+  updated_at     timestamptz not null default now(),
+  updated_by     uuid not null references users(id)
+);
+
+-- The money and the purchase order of a requisition. The requisition itself is a form.
+create table pms_purchases (
+  requisition_id  uuid primary key references form_records(id),
+  client_id       uuid not null references clients(id),
+  vessel_id       uuid not null references vessels(id),
+  amount          numeric(14,2) check (amount >= 0),
+  po_number       text,
+  vendor          text,
+  eta             date,
+  status          text check (status in ('confirmed', 'in transit', 'delivered')),
+  updated_at      timestamptz not null default now(),
+  updated_by      uuid not null references users(id),
+  check (po_number is null or (vendor is not null and status is not null))
+);
+
 do $$
 declare t text;
 begin
-  foreach t in array array['pms_equipment', 'pms_readings', 'pms_daily_readings', 'pms_plans', 'pms_jobs'] loop
+  foreach t in array array['pms_equipment', 'pms_readings', 'pms_daily_readings', 'pms_plans', 'pms_jobs', 'pms_ship', 'pms_purchases'] loop
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('create policy tenant_isolation on %I using (client_id = app_client_id()) with check (client_id = app_client_id())', t);
   end loop;
 end $$;
 
-grant select, insert, update on pms_equipment, pms_plans, pms_jobs to dexcentral_app;
+grant select, insert, update on pms_equipment, pms_plans, pms_jobs, pms_ship, pms_purchases to dexcentral_app;
 grant select, insert on pms_daily_readings to dexcentral_app;
 grant select, insert, update (voided_at, voided_by, void_reason) on pms_readings to dexcentral_app;

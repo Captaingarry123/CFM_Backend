@@ -15,16 +15,17 @@ import { attachFiles, fileRefs } from '../files/files.service.js';
 import { nextReference } from '../references/reference.service.js';
 import { raiseRecord } from '../workflow/workflow.routes.js';
 import { assertMaintenanceAuditVisible, assertMayPlan, assertMayRaise, assertRank, assertVesselReadable, DEPARTMENTS, mayCloseJob, verifierFor, type Department } from './access.js';
+import { policy } from './policy.js';
 import { addReading, equipmentRef, hours, latestReading, notInFuture, realDay, useEquipment } from './plans.js';
 
 const JOB = 'maintenance_job';
 const words = (max: number) => z.string().trim().min(5, 'Write at least 5 characters').max(max);
 const maybe = (max: number) => z.string().trim().max(max).optional().transform((v) => v || null);
 
-async function jobReference(tx: Tx, who: RequestIdentity, vesselId: string, roleKey: string): Promise<string> {
+async function jobReference(tx: Tx, who: RequestIdentity, vesselId: string, roleKey: string, type = 'PMS'): Promise<string> {
   const { rows } = await tx.query<{ code: string; rank_code: string }>(
     'select v.code, r.rank_code from vessels v, roles r where v.id = $1 and r.key = $2', [vesselId, roleKey]);
-  return nextReference(tx, who.clientId, { kind: 'vessel', vesselCode: rows[0]!.code, rank: rows[0]!.rank_code, type: 'PMS' });
+  return nextReference(tx, who.clientId, { kind: 'vessel', vesselCode: rows[0]!.code, rank: rows[0]!.rank_code, type });
 }
 
 /** What the open job of a plan copies from it. The due date is the last time plus the interval; PostgreSQL knows the month ends. */
@@ -99,7 +100,7 @@ async function assertFormReference(tx: Tx, vesselId: string, starterKey: string,
 export async function raiseJob(tx: Tx, who: RequestIdentity, input: unknown): Promise<string> {
   const b = parse(z.object({
     vesselId: uuid, equipment: equipmentRef, title: words(300), instructions: maybe(8000), department: z.enum(DEPARTMENTS), roleKey: z.string().max(60),
-    priority: z.enum(['A', 'B', 'C']), dueOn: realDay, dryDock: z.boolean().default(false), defectRef: maybe(40), parts: maybe(1000),
+    priority: z.enum(['A', 'B', 'C']), severity: z.enum(['critical', 'high', 'medium', 'low']).optional(), dueOn: realDay, dryDock: z.boolean().default(false), defectRef: maybe(40), parts: maybe(1000),
   }).strict(), input);
   assertMayRaise(who);
   await assertVesselReadable(tx, who, b.vesselId);
@@ -107,10 +108,11 @@ export async function raiseJob(tx: Tx, who: RequestIdentity, input: unknown): Pr
   await assertFormReference(tx, b.vesselId, 'defect-report', b.defectRef, 'defect report');
   const e = await useEquipment(tx, who, b.vesselId, b.equipment);
   const ref = await jobReference(tx, who, b.vesselId, b.roleKey);
+  const defectNo = b.severity ? await jobReference(tx, who, b.vesselId, b.roleKey, 'PDF') : null;
   const { rows } = await tx.query(
-    `insert into pms_jobs (client_id, vessel_id, equipment_id, ref, title, instructions, department, role_key, priority, due_on, dry_dock, defect_ref, parts, created_by)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id`,
-    [who.clientId, b.vesselId, e.id, ref, b.title, b.instructions, b.department, b.roleKey, b.priority, b.dueOn, b.dryDock, b.defectRef, b.parts, who.userId]);
+    `insert into pms_jobs (client_id, vessel_id, equipment_id, ref, title, instructions, department, role_key, priority, due_on, dry_dock, defect_ref, parts, created_by, severity, defect_no)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning id`,
+    [who.clientId, b.vesselId, e.id, ref, b.title, b.instructions, b.department, b.roleKey, b.priority, b.dueOn, b.dryDock, b.defectRef, b.parts, who.userId, b.severity ?? null, defectNo]);
   await recordAudit(tx, who, { entityType: JOB, entityId: rows[0].id, entityRef: ref, action: 'raise', after: { ...b, equipment: `${e.code} ${e.name}` } });
   return rows[0].id;
 }
@@ -129,6 +131,7 @@ export async function noteProgress(tx: Tx, who: RequestIdentity, id: string, inp
 const closeOut = z.object({
   doneOn: realDay, counterHours: hours.optional(), result: z.enum(['good', 'remarks', 'defect']), findings: words(4000),
   partsUsed: maybe(2000), helpers: maybe(500), requisitionRef: maybe(40), defectRef: maybe(40), evidence: fileRefs.default([]),
+  crewName: maybe(120), crewNo: maybe(40), confirmed: z.boolean().default(false), disposition: z.enum(['close', 'partial', 'defer']).default('close'),
 }).strict();
 
 export async function closeJob(tx: Tx, who: RequestIdentity, id: string, input: unknown): Promise<void> {
@@ -136,11 +139,14 @@ export async function closeJob(tx: Tx, who: RequestIdentity, id: string, input: 
   const j = await lockJob(tx, who, id);
   if (j.status !== 'open') throw conflict(j.status === 'awaiting_verification' ? 'This job already waits for verification' : 'This job is closed');
   if (!(await mayCloseJob(tx, who, j.role_key))) throw forbidden('This job is closed by the rank it is for, or a rank above it on board');
+  if (!policy.nameFromLogin && (!b.crewName || !b.crewNo)) throw badRequest('Give the crew name and crew UID');
+  if (!policy.secondPersonVerifies && !b.confirmed) throw badRequest('Confirm that the work was performed as described');
   if (!notInFuture(b.doneOn)) throw badRequest('The job cannot be done in the future');
   if (j.statutory && !b.evidence.length) throw badRequest('Add a photo or document. A statutory job needs proof');
   if (b.result === 'defect' && !b.defectRef) throw badRequest('Send a defect report first and give its number, so the defect is followed up');
   await assertFormReference(tx, j.vessel_id, 'defect-report', b.defectRef, 'defect report');
   await assertFormReference(tx, j.vessel_id, 'stores-requisition', b.requisitionRef, 'requisition');
+  if (b.disposition !== 'close') return leaveOpen(tx, who, j, b);
   const plan = j.plan_id ? (await tx.query('select every_hours, last_done_on::text from pms_plans where id = $1', [j.plan_id])).rows[0] : null;
   if (plan && b.doneOn < plan.last_done_on) throw badRequest(`The job before this one was done on ${plan.last_done_on}`);
   const doneHours = await hoursAtClosing(tx, who, j, !!plan?.every_hours, b);
@@ -148,15 +154,35 @@ export async function closeJob(tx: Tx, who: RequestIdentity, id: string, input: 
   const files = await attachFiles(tx, who, b.evidence.map((f) => f.fileId), JOB, id);
   await tx.query(
     `update pms_jobs set status = 'awaiting_verification', done_on = $2, done_hours = $3, done_by = $4, result = $5, findings = $6, parts_used = $7, helpers = $8,
-            requisition_ref = coalesce($9, requisition_ref), defect_ref = coalesce($10, defect_ref), on_time = $11, returned_note = null, updated_at = now() where id = $1`,
-    [id, b.doneOn, doneHours, who.userId, b.result, b.findings, b.partsUsed, b.helpers, b.requisitionRef, b.defectRef, onTime]);
+            requisition_ref = coalesce($9, requisition_ref), defect_ref = coalesce($10, defect_ref), on_time = $11, crew_name = $12, crew_no = $13, returned_note = null, updated_at = now() where id = $1`,
+    [id, b.doneOn, doneHours, who.userId, b.result, b.findings, b.partsUsed, b.helpers, b.requisitionRef, b.defectRef, onTime, b.crewName, b.crewNo]);
   const { evidence: _, ...said } = b;
   await recordAudit(tx, who, { entityType: JOB, entityId: id, entityRef: j.ref, action: 'close_out', after: { ...said, totalHours: doneHours, onTime, files } });
-  if (!j.statutory && j.priority !== 'A') return finish(tx, who, id, null);
+  if (!policy.secondPersonVerifies || (!j.statutory && j.priority !== 'A')) return finish(tx, who, id, null);
   const verifierRole = await verifierFor(tx, who, j.vessel_id, j.department as Department);
   const record = await raiseRecord(tx, who, { workflow: 'PMV', title: `${j.title}: ${equipmentLabel(j)}`.slice(0, 300), vesselId: j.vessel_id,
     data: { jobId: id, jobRef: j.ref, equipment: equipmentLabel(j), verifierRole, doneOn: b.doneOn, findings: b.findings, statutory: j.statutory } }, { internal: true, documents: files });
   await tx.query('update pms_jobs set verification_id = $2 where id = $1', [id, record.id]);
+}
+
+/** Not finished: the job stays open with what was done, or is carried forward to the next dry dock. */
+async function leaveOpen(tx: Tx, who: RequestIdentity, j: Record<string, any>, b: z.infer<typeof closeOut>): Promise<void> {
+  let dock: string | null = null;
+  if (b.disposition === 'defer') {
+    if (policy.deferralNeedsApproval) throw badRequest('Ask Technical for a postponement to dry dock');
+    dock = (await tx.query('select dock_start_on::text as day from pms_ship where vessel_id = $1', [j.vessel_id])).rows[0]?.day ?? null;
+    if (!dock) throw badRequest('Fill in the start of the dry dock project first, on the Dry Dock page');
+    if (dock < b.doneOn) throw badRequest(`The dry dock project started on ${dock}. Fill in the next one first`);
+  }
+  const files = await attachFiles(tx, who, b.evidence.map((f) => f.fileId), JOB, j.id);
+  await tx.query(
+    `update pms_jobs set progress_note = $2, requisition_ref = coalesce($3, requisition_ref), defect_ref = coalesce($4, defect_ref), crew_name = $5, crew_no = $6, updated_at = now(),
+            due_on = coalesce($7::date, due_on), due_hours = case when $7::date is null then due_hours end,
+            dry_dock = dry_dock or $7::date is not null, postponed_at = case when $7::date is null then postponed_at else now() end where id = $1`,
+    [j.id, b.findings, b.requisitionRef, b.defectRef, b.crewName, b.crewNo, dock]);
+  const { evidence: _, ...said } = b;
+  await recordAudit(tx, who, { entityType: JOB, entityId: j.id, entityRef: j.ref, action: b.disposition === 'defer' ? 'defer_to_dry_dock' : 'partial_close',
+    before: { dueOn: j.due_on, dueHours: j.due_hours && Number(j.due_hours) }, after: { ...said, dueOn: dock ?? j.due_on, files } });
 }
 
 /** Total hours of the machine when the job was done. A counter read today is also kept as a reading. */

@@ -4,6 +4,7 @@ A ship's equipment, running hours, maintenance plans and jobs (`pms_*`, migratio
 
 - **A plan always has one open job.** Nobody creates planned jobs. Closing one starts the interval again from the day it was done, and opens the next.
 - **Overdue is worked out when read**, from today's date and the last running hours. It is never stored.
+- **`policy.ts`** switches three stricter rules on: second-person verification, approval of deferrals, and names from the login. They are off until the product owner decides; the lines below on verifying and names describe them switched on.
 - **Whoever closes a job is the person signed in**, on board, holding the rank it is for or a rank above it. No names are typed.
 - **Priority A and statutory jobs are verified by somebody else** (workflow `PMV`): the head of department, the Master if the head did it, Technical ashore if nobody else is on board. Statutory jobs need a photo or document.
 - **Postponing** is asked by the head of department and decided by the Technical Superintendent (workflow `PMP`). Nothing moves before that decision.

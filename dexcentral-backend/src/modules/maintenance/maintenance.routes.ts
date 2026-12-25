@@ -13,6 +13,9 @@
  *   GET   /api/v2/maintenance/jobs/:id
  *   POST  /api/v2/maintenance/jobs                  a corrective job
  *   POST  /api/v2/maintenance/jobs/:id/progress, /close-out, /postponement, /cancel
+ *   GET   /api/v2/maintenance/ship?vesselId         particulars and dry dock project, PATCH /ship?vesselId
+ *   GET   /api/v2/maintenance/dry-dock?vesselId     PATCH /dry-dock/:id, POST /dry-dock/sequence
+ *   GET   /api/v2/maintenance/purchases?vesselId    PUT /purchases/:id (a requisition)
  *
  * Verifying a job and deciding on a postponement happen in the Live Inbox
  * (workflows PMV and PMP). Who may do what: access.ts.
@@ -25,6 +28,8 @@ import type { RequestIdentity } from '../../shared/identity.js';
 import { pageQuery, parse, uuid } from '../../shared/validation.js';
 import { assertVesselReadable, DEPARTMENTS, mayCloseJob, planDepartments } from './access.js';
 import { askPostponement, assertJobReadable, cancelJob, closeJob, noteProgress, raiseJob } from './jobs.js';
+import { policy } from './policy.js';
+import { changeShip, dockItems, listPurchases, readShip, savePurchase, scopeDockItem, sequenceLanes, vesselBody } from './ship.js';
 import { addEquipment, addPlan, changeEquipment, changePlan, loadEquipment, planRights, reportDailyReading, reportHours, voidReading } from './plans.js';
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -57,10 +62,10 @@ const toJob = (j: Record<string, any>) => ({
   statutory: j.statutory, regulation: j.regulation, parts: j.parts, estHours: num(j.est_hours),
   interval: j.plan_id ? { count: j.every_count, unit: j.every_unit, hours: j.every_hours } : null,
   state: j.state, dueOn: j.due_day, dueHours: num(j.due_hours), hoursLeft: j.due_hours !== null && j.total_hours !== null ? num(j.due_hours)! - num(j.total_hours)! : null,
-  expectedOn: j.status === 'open' ? j.expected_on : null, dryDock: j.dry_dock, defectRef: j.defect_ref, requisitionRef: j.requisition_ref,
+  expectedOn: j.status === 'open' ? j.expected_on : null, dryDock: j.dry_dock, defectRef: j.defect_ref, defectNo: j.defect_no, severity: j.severity, requisitionRef: j.requisition_ref,
   progressNote: j.progress_note, returnedNote: j.returned_note, postponed: !!j.postponed_at,
   postponementAsked: j.postponement_status === 'open' ? j.postponement_ref : null,
-  done: j.done_on ? { on: j.done_day, hours: num(j.done_hours), by: j.done_by_name, result: j.result, findings: j.findings, partsUsed: j.parts_used, helpers: j.helpers,
+  done: j.done_on ? { on: j.done_day, hours: num(j.done_hours), by: j.done_by_name, result: j.result, crewName: j.crew_name, crewNo: j.crew_no, findings: j.findings, partsUsed: j.parts_used, helpers: j.helpers,
     onTime: j.on_time, verifiedBy: j.verified_by_name } : null,
   cancelReason: j.cancel_reason, raisedBy: j.plan_id ? null : j.created_by_name, closedAt: j.closed_at?.toISOString() ?? null, createdAt: j.created_at.toISOString(),
 });
@@ -144,7 +149,7 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
           const last = done.rows.find((r) => r.department === d);
           return { department: d, open: count(open.rows.filter((r) => r.department === d)), done90: last?.done ?? 0, onTime90: last?.on_time ?? 0, corrective90: last?.corrective ?? 0 };
         }),
-        figures: figures.rows[0], regulations: regulations.rows, ...totals.rows[0], rights: planRights(who), ranks: ranks.rows,
+        figures: figures.rows[0], regulations: regulations.rows, ...totals.rows[0], rights: planRights(who), policy, ranks: ranks.rows,
       };
     });
   });
@@ -277,6 +282,36 @@ export function registerMaintenanceRoutes(app: FastifyInstance, db: Db): void {
     reply.code(201);
     return saved;
   });
+  // --- The ship, its dry dock and its orders ---
+  const forVessel = <T>(req: any, run: (tx: Tx, who: RequestIdentity, vesselId: string) => Promise<T>) => {
+    const who = req.identity();
+    const { vesselId } = parse(vesselBody, req.query);
+    return withContext(db, who, (tx) => run(tx, who, vesselId));
+  };
+  app.get(`${base}/ship`, (req) => forVessel(req, readShip));
+  app.patch(`${base}/ship`, (req) => forVessel(req, async (tx, who, vesselId) => {
+    await changeShip(tx, who, vesselId, req.body);
+    return readShip(tx, who, vesselId);
+  }));
+  app.get(`${base}/dry-dock`, (req) => forVessel(req, async (tx, who, vesselId) => ({ items: await dockItems(tx, who, vesselId) })));
+  app.post(`${base}/dry-dock/sequence`, async (req) => {
+    const who = req.identity();
+    const { vesselId } = parse(vesselBody, req.body);
+    return withContext(db, who, async (tx) => {
+      await sequenceLanes(tx, who, vesselId);
+      return { items: await dockItems(tx, who, vesselId) };
+    });
+  });
+  app.get(`${base}/purchases`, (req) => forVessel(req, async (tx, who, vesselId) => ({ items: await listPurchases(tx, who, vesselId) })));
+  for (const [method, path, save] of [['PATCH', 'dry-dock', scopeDockItem], ['PUT', 'purchases', savePurchase]] as const) {
+    app.route({ method, url: `${base}/${path}/:id`, handler: async (req) => {
+      const who = req.identity();
+      const { id } = parse(idParam, req.params);
+      await withContext(db, who, (tx) => save(tx, who, id, req.body));
+      return { ok: true };
+    } });
+  }
+
   const steps = { progress: noteProgress, 'close-out': closeJob, postponement: askPostponement, cancel: cancelJob };
   for (const [step, take] of Object.entries(steps)) {
     app.post(`${base}/jobs/:id/${step}`, async (req) => {
