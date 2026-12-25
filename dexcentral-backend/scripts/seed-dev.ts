@@ -61,6 +61,9 @@ if (existing.rowCount) {
     ['tech', 'Demo Technical Director', 'tech-director'],
     ['ops', 'Demo Operations Manager', 'ops-manager'],
     ['techsupt', 'Demo Technical Superintendent', 'tech-superintendent'],
+    ['vendor', 'Demo Vendor Manager', 'vendor-manager'],
+    ['compliance', 'Demo Compliance Officer', 'compliance-officer'],
+    ['risk', 'Demo Risk & Compliance Manager', 'risk-compliance-manager'],
   ] as const) {
     const u = await call(admin, 'POST', '/api/v2/admin/users', {
       email: `${key}@${domain}`, fullName: name, roleKey: role, temporaryPassword: password, accessValidFrom: since,
@@ -76,7 +79,7 @@ if (existing.rowCount) {
   await call(admin, 'POST', '/api/v2/admin/vessel-assignments/bulk', { userId: people.techsupt, areaCode: 'TEC', vesselIds: vessels, validFrom: since });
   await call(admin, 'POST', '/api/v2/admin/teams', { name: 'Demo Crewing Team', departmentCode: 'CRW', leadUserId: people.supt, memberIds: [people.officer] });
 
-  console.log(`Seeded. Sign in with admin@, officer@, supt@, manager@, md@, fleet@, tech@, ops@ or techsupt@${domain} and DEV_SEED_PASSWORD.`);
+  console.log(`Seeded. Sign in with admin@, officer@, supt@, manager@, md@, fleet@, tech@, ops@, techsupt@, vendor@, compliance@ or risk@${domain} and DEV_SEED_PASSWORD.`);
 }
 
 await app.close();

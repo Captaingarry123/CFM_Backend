@@ -25,6 +25,7 @@ import { registerContractRoutes } from './modules/contracts/contracts.routes.js'
 import { registerWorkflowRoutes } from './modules/workflow/workflow.routes.js';
 import { registerApprovalRuleRoutes } from './modules/approval-rules/approval-rules.js';
 import { registerManagementRoutes } from './modules/management/management.routes.js';
+import { registerSupplierRoutes } from './modules/suppliers/suppliers.routes.js';
 import { registerRiskRoutes } from './modules/risk/risk.routes.js';
 import { registerCrewServiceRoutes } from './modules/crew/service.routes.js';
 import { registerReferenceDataRoutes } from './modules/reference-data/reference-data.routes.js';
@@ -144,6 +145,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   registerContractRoutes(app, opts.db);
   registerWorkflowRoutes(app, opts.db);
   registerManagementRoutes(app, opts.db);
+  registerSupplierRoutes(app, opts.db);
   registerApprovalRuleRoutes(app, opts.db);
   registerRiskRoutes(app, opts.db);
   registerCrewServiceRoutes(app, opts.db);

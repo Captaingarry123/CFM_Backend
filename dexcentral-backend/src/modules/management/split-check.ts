@@ -18,13 +18,12 @@ import type { Tx } from '../../db/pool.js';
 import { HttpError } from '../../shared/errors.js';
 import type { Ctx } from '../workflow/definitions.js';
 import { loadReportingLine, type Destination, type ReportingLine } from './reporting-line.js';
-import { supplierKey } from './suppliers.js';
 import { approver, limitCovers, limitOf, needsFinalApproval } from './workflows.js';
 
 /** Audit guides say "a brief period" without a number; a month also catches one request a week. */
 export const SPLIT_DAYS = 30;
 
-interface Purchase { vesselId: string | null; raisedById: string; kind: string; supplier?: string | null }
+interface Purchase { vesselId: string | null; raisedById: string; kind: string; supplierId?: string | null }
 /**
  * Same supplier: for the same vessel, or from the same person for the same kind of
  * work on any vessel. Two different suppliers: only the same person, vessel and kind
@@ -35,7 +34,7 @@ export function isSimilar(a: Purchase, b: Purchase): boolean {
   const sameVessel = a.vesselId === b.vesselId; // or both for no vessel
   const samePerson = a.raisedById === b.raisedById;
   const sameKind = a.kind === b.kind;
-  const [one, two] = [supplierKey(a.supplier), supplierKey(b.supplier)];
+  const [one, two] = [a.supplierId, b.supplierId];
   if (one && one === two) return sameVessel || (samePerson && sameKind);
   if (!sameVessel) return false;
   if (one && two) return samePerson && sameKind;
@@ -66,14 +65,16 @@ export async function checkSplit(tx: Tx, c: Ctx, raiser: { id: string; role: str
 
   const { rows: recent } = await tx.query(
     `select w.ref, w.title, (w.data->>'amount')::float8 as amount, w.status, w.created_at as "raisedAt", u.full_name as "raisedBy",
-            w.raised_by as "raisedById", w.vessel_id as "vesselId", v.name as "vesselName", w.data->>'kind' as kind, w.data->>'supplier' as supplier
+            w.raised_by as "raisedById", w.vessel_id as "vesselId", v.name as "vesselName", w.data->>'kind' as kind, 
+            coalesce(s.merged_into, s.id) as "supplierId", s.name as supplier
        from workflow_records w join users u on u.id = w.raised_by left join vessels v on v.id = w.vessel_id
+            left join suppliers s on s.id::text = w.data->>'supplierId'
       where w.workflow = 'MAR' and w.status in ('open', 'done') and w.created_at > now() - make_interval(days => $1)
         and (w.vessel_id is not distinct from $2::uuid or w.raised_by = $4) and w.data->>'currency' = $3
         and (w.data->>'amount')::numeric <= $5
       order by w.created_at`,
     [SPLIT_DAYS, vesselId, data.currency, raiser.id, limit]);
-  const mine: Purchase = { vesselId, raisedById: raiser.id, kind: data.kind, supplier: data.supplier };
+  const mine: Purchase = { vesselId, raisedById: raiser.id, kind: data.kind, supplierId: data.supplierId };
   const rows = recent.filter((r) => isSimilar(mine, r as Purchase));
   const total = Math.round(rows.reduce((sum, r) => sum + r.amount, data.amount) * 100) / 100;
   const together: Ctx = { ...first, data: { ...data, amount: total }, ownerRole: decider.role };
