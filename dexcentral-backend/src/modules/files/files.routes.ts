@@ -23,7 +23,7 @@ import { badRequest, HttpError, notFound } from '../../shared/errors.js';
 import type { RequestIdentity } from '../../shared/identity.js';
 import { parse, uuid } from '../../shared/validation.js';
 import { recordAudit } from '../audit/audit.service.js';
-import { assertFormAuditVisible } from '../forms/access.js';
+import { assertFormReadable } from '../forms/access.js';
 import { assertWorkflowAuditVisible } from '../workflow/workflow.routes.js';
 import { cleanName, fileTypeOf } from './file-types.js';
 import type { FileOwner } from './files.service.js';
@@ -34,7 +34,7 @@ export const MAX_BYTES = 10 * 1024 * 1024;
 /** Throws not found unless the person may read the record the file belongs to. */
 const READERS: Record<FileOwner, (tx: Tx, who: RequestIdentity, recordId: string) => Promise<void>> = {
   workflow_record: assertWorkflowAuditVisible,
-  form_record: (tx, who, id) => assertFormAuditVisible(tx, who, 'form_record', id),
+  form_record: assertFormReadable,
 };
 
 const REFUSED: Record<Exclude<ScanStatus, 'clean'>, HttpError> = {
