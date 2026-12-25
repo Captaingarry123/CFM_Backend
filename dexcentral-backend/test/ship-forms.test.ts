@@ -12,7 +12,7 @@ let clientId: string;
 const ids: Record<string, string> = {};
 const tok: Record<string, string> = {};
 const tpl: Record<string, any> = {};
-const SHIP = ['master', 'chief-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'cook-steward', 'welder', 'third-officer', 'second-officer', 'bosun'];
+const SHIP = ['master', 'chief-officer', 'chief-engineer', 'second-engineer', 'third-engineer', 'cook-steward', 'welder', 'third-officer', 'second-officer', 'bosun', 'eto'];
 
 async function api(who: string, method: 'GET' | 'POST', url: string, payload?: unknown) {
   const res = await env.app.inject({ method, url, headers: as(who === 'admin' ? admin : tok[who]!), payload: payload as any });
@@ -559,5 +559,59 @@ describe('bridge', () => {
     const storm = { startedAt: ago(9), endedAt: ago(2), position: 'At sea', windFrom: 'NE', windSpeed: 50, waves: 9, warned: false, actions: 'Hove to', damage: false, inspection: 'Deck and holds, nothing found' };
     expect(await refused('second-officer', 'heavy-weather', storm)).toMatch(/danger message/);
     expect((await send('second-officer', 'heavy-weather', { ...storm, dangerMessage: true })).body.waitingOn.roleKey).toBe('master');
+  });
+});
+
+describe('machinery and electrical', () => {
+  const refused = async (who: string, key: string, values: object) => { const r = await send(who, key, values); expect(r.status, JSON.stringify(r.body)).toBe(400); return r.body.message; };
+  const reading = { equipment: 'Main engine', reading: 'Lubricating oil pressure', value: 3.2, unit: 'bar', lowest: 2.5, highest: 4 };
+  const taken = { validFrom: '2026-12-20', time: '08:00', mode: 'Running' };
+  it('readings outside their limits need a remark, and the next engineer reads the last ones', async () => {
+    const sent = (await send('second-engineer', 'engine-readings', { ...taken, items: [reading] })).body;
+    expect(sent.status).toBe('closed');
+    expect((await open('third-engineer', sent.id)).status).toBe(200);
+    expect((await open('bosun', sent.id)).status).toBe(404);
+    const low = { ...reading, value: 2.1 };
+    expect(await refused('third-engineer', 'engine-readings', { ...taken, items: [low] })).toMatch(/pressure is outside its limits/);
+    expect((await send('third-engineer', 'engine-readings', { ...taken, items: [{ ...low, remarks: 'Filter changed over' }] })).status).toBe(200);
+    expect(await refused('third-engineer', 'engine-readings', { ...taken, items: [{ equipment: 'Boiler' }] })).toMatch(/Line 1/);
+    expect(await refused('eto', 'insulation-tests', { validFrom: '2026-12-20', items: [{ equipment: 'Fan 2', value: 0.4, unit: 'MΩ', lowest: 1 }] })).toMatch(/Fan 2 is outside/);
+  });
+  it('main engine performance and crankshaft deflection are compared with the limits of the maker', async () => {
+    const cylinders = [1, 2, 3].map((n) => ({ cylinder: String(n), exhaust: 340 + n, compression: 120, maximum: 150 }));
+    const engine = { validFrom: '2026-12-20', hours: 41000, rpm: 98, load: 75, spread: 30, cylinders };
+    expect((await send('second-engineer', 'main-engine-performance', engine)).body.waitingOn.roleKey).toBe('chief-engineer');
+    expect(await refused('second-engineer', 'main-engine-performance', { ...engine, cylinders: [...cylinders, { cylinder: '4', exhaust: 420 }] })).toMatch(/Cylinder 4 is more than 30/);
+    expect(await refused('second-engineer', 'main-engine-performance', { ...engine, cylinders: [{ ...cylinders[0], maximum: 90 }] })).toMatch(/below the compression/);
+    const web = { cylinder: '1', bottomPort: 0, port: -0.02, top: -0.05, starboard: 0.01, bottomStarboard: 0.02 };
+    const shaft = { validFrom: '2026-12-20', hours: 41000, state: 'Warm', limit: 0.1, cylinders: [web] };
+    expect((await send('chief-engineer', 'crankshaft-deflection', shaft)).status).toBe(200);
+    expect(await refused('chief-engineer', 'crankshaft-deflection', { ...shaft, limit: 0.05 })).toMatch(/0.060 mm, and 0.05 mm/);
+    expect(await refused('chief-engineer', 'crankshaft-deflection', { ...shaft, cylinders: [{ cylinder: '1', top: 0 }] })).toMatch(/all five/);
+  });
+  it('emergency generator, shore power and blackout', async () => {
+    const test = { validFrom: '2026-12-20', test: 'Automatic start on loss of main power', started: true, seconds: 18, minutes: 30, fuel: 90 };
+    expect((await send('eto', 'emergency-power-test', test)).body.waitingOn.roleKey).toBe('chief-engineer');
+    expect(await refused('eto', 'emergency-power-test', { ...test, seconds: 52 })).toMatch(/within 45 s/);
+    expect(await refused('eto', 'emergency-power-test', { ...test, seconds: undefined })).toMatch(/Give the seconds/);
+    const checks = Object.fromEntries(tpl['shore-power-connection'].version.fields.find((x: any) => x.key === 'checks').options.map((o: string) => [o, 'yes']));
+    const shore = { port: 'Rotterdam', inCharge: 'ETO and terminal', voltage: 440, frequency: 60, checks, connectedAt: ago(5), disconnectedAt: ago(1) };
+    expect((await send('eto', 'shore-power-connection', shore)).status).toBe(200);
+    expect(await refused('eto', 'shore-power-connection', { ...shore, checks: { ...checks, [Object.keys(checks)[1]!]: 'no' } })).toMatch(/every check/);
+    const blackout = { startedAt: ago(4), restoredAt: ago(3.9), situation: 'At sea', emergencySupply: true, recovery: 'Second generator started', cause: 'Fuel filter clogged', action: 'Filters changed' };
+    expect((await send('eto', 'blackout-report', blackout)).status).toBe(200);
+    expect(await refused('eto', 'blackout-report', { ...blackout, restoredAt: ago(6) })).toMatch(/come back after/);
+  });
+  it('a calibration that ended needs an action, and a daily report goes to the officer above', async () => {
+    const register = (line: object) => ({ validFrom: '2026-12-20', items: [{ equipment: 'Torque wrench', certificate: 'TW-1', state: 'In order', ...line }] });
+    expect((await send('eto', 'calibration-register', register({ validUntil: '2027-05-01' }))).status).toBe(200);
+    expect(await refused('eto', 'calibration-register', register({ validUntil: '2026-11-01' }))).toMatch(/date has passed/);
+    const day = { reportDate: '2026-12-20', work: 'Purifier 1 cleaned', abnormal: false };
+    expect(await refused('third-engineer', 'daily-report-engine', { ...day, abnormal: true })).toMatch(/abnormal/);
+    for (const [who, form, next] of [['third-engineer', 'engine', 'second-engineer'], ['eto', 'electrical', 'chief-engineer'], ['third-officer', 'deck', 'master']] as const) {
+      const sent = await send(who, `daily-report-${form}`, day);
+      expect(sent.body.waitingOn?.roleKey, JSON.stringify(sent.body)).toBe(next);
+      expect(await inbox(next)).toContain(sent.body.id);
+    }
   });
 });
